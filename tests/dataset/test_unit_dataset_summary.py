@@ -84,10 +84,37 @@ def test_wide_dataset_is_capped():
                 "labels": ["ColumnTable", "Column"],
                 "properties": {"type": "cr:Field", "name": f"c{c}", "dataType": "string"},
             })
-            edges.append({"from": table_id, "to": column_id, "labels": ["containedIn"]})
+            edges.append({"from": column_id, "to": table_id, "labels": ["source/fileObject"]})
 
     summary = DatasetSummary.from_dataset(
         Dataset.model_validate({"nodes": nodes, "edges": edges}))
 
     assert len(summary.tables) == MAX_TABLES
     assert len(summary.tables[0].columns) == MAX_COLUMNS_PER_TABLE
+
+
+def test_columns_read_from_either_direction():
+    """MoMa links a column to its table (ColumnTable -> Table); older graphs the
+    other way round. Built unvalidated: moma rejects one direction or the other."""
+    from moma_management.domain.generated.edges.edge_schema import Edge
+    from moma_management.domain.generated.nodes.node_schema import Node
+
+    root, table, a, b = (f"e1000000-0000-4000-8000-00000000000{i}" for i in range(4))
+    dataset = Dataset.model_construct(
+        nodes=[
+            Node(id=root, labels=["sc:Dataset"], properties={"name": "d"}),
+            Node(id=table, labels=["Table", "Data"], properties={"name": "t"}),
+            Node(id=a, labels=["ColumnTable", "Column"], properties={"name": "a"}),
+            Node(id=b, labels=["ColumnTable", "Column"], properties={"name": "b"}),
+        ],
+        edges=[
+            Edge(**{"from": root, "to": table, "labels": ["distribution"]}),
+            Edge(**{"from": a, "to": table, "labels": ["containedIn"]}),
+            Edge(**{"from": table, "to": b, "labels": ["containedIn"]}),
+        ],
+    )
+
+    summary = DatasetSummary.from_dataset(dataset)
+
+    assert [c.name for c in summary.tables[0].columns] == ["a", "b"]
+

@@ -81,20 +81,19 @@ class DatasetSummary(BaseModel):
 
 def _summarize_tables(ds: Dataset) -> List[TableSummary]:
     """
-    Build one TableSummary per tabular node, reading its columns from the
-    `containedIn` edges that point at Column nodes (see the schema's
-    edge_constraints.json: Table -[containedIn]-> ColumnTable, CSV -> ColumnCSV).
+    Build one TableSummary per tabular node, reading its columns from the edges
+    between them. MoMa runs them from the column to its table: `source/fileObject`
+    in stored datasets, `containedIn` (ColumnTable -> Table) by its schema. The
+    other way round is read too, as older graphs have it.
     """
     by_id = {str(n.id): n for n in ds.nodes}
     columns_of: dict[str, List[Node]] = {}
     for edge in ds.edges or []:
-        source = by_id.get(str(edge.from_))
-        target = by_id.get(str(edge.to))
-        if not source or not target:
-            continue
-        if _TABULAR_LABELS.isdisjoint(source.labels) or _COLUMN_LABELS.isdisjoint(target.labels):
-            continue
-        columns_of.setdefault(str(source.id), []).append(target)
+        ends = (by_id.get(str(edge.from_)), by_id.get(str(edge.to)))
+        for column, table in (ends, ends[::-1]):
+            if (column and table and not _COLUMN_LABELS.isdisjoint(column.labels)
+                    and not _TABULAR_LABELS.isdisjoint(table.labels)):
+                columns_of.setdefault(str(table.id), []).append(column)
 
     summaries: List[TableSummary] = []
     for node in ds.nodes:
