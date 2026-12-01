@@ -1,10 +1,10 @@
 import asyncio
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.generated.nodes.node_schema import Node
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ap_management.internal.dataset_compat import (
     compatible_dataset_ids,
@@ -59,16 +59,27 @@ class DatasetRef(BaseModel):
     kinds: List[str] = []
 
 
+class VerbosePlan(BaseModel):
+    """How the plan was made. For debugging and UIs: nothing here is needed to run it."""
+
+    reasoning: str = Field(description="Why the matchmaker chose these APs.")
+    steps: List[TaskResolution] = Field(
+        description="The APs composed into the plan, in order, with the role of each.")
+    datasets: List[DatasetRef] = []
+    used_magic_operator: bool = False
+    instantiation_parameters: List[SuggestedParameter] = Field(
+        default=[],
+        description="The values in `state`, one entry per input, with its type and default.")
+
+
 class PlanResult(BaseModel):
-    """The AP produced by the planner, plus the parameters needed to instantiate it."""
+    """The AP produced by the planner and the values to run it with."""
 
     ap: AnalyticalPattern
     # What the DMM executes: the suggested value of every caller-supplied input, keyed by
     # operator node id: {operator_id: {"inputs": {name: value}}}.
     state: Dict[str, Dict[str, Dict[str, Any]]] = {}
-    instantiation_parameters: List[SuggestedParameter]
-    datasets: List[DatasetRef] = []
-    used_magic_operator: bool = False
+    verbose_plan: Optional[VerbosePlan] = None
 
 
 class Planner:
@@ -102,7 +113,7 @@ class Planner:
                     dataset_count=len(dataset_ids))
 
         datasets = await self._fetch_datasets(dataset_ids)
-        steps = await self._resolve_steps(task, datasets, allow_magic_operator)
+        steps, reasoning = await self._resolve_steps(task, datasets, allow_magic_operator)
 
         # Left-fold the steps into one AP. Magic steps are built on the fly; the
         # instructions they generate are collected to hand back as parameters.
@@ -157,16 +168,20 @@ class Planner:
         return PlanResult(
             ap=ap,
             state=state,
-            instantiation_parameters=parameters,
-            datasets=[DatasetRef(id=d.id, name=d.name, kinds=d.kinds)
-                      for d in datasets],
-            used_magic_operator=bool(magic_instructions),
+            verbose_plan=VerbosePlan(
+                reasoning=reasoning,
+                steps=steps,
+                datasets=[DatasetRef(id=d.id, name=d.name, kinds=d.kinds)
+                          for d in datasets],
+                used_magic_operator=bool(magic_instructions),
+                instantiation_parameters=parameters,
+            ),
         )
 
     async def _resolve_steps(
         self, task: str, datasets: List[DatasetSummary], allow_magic_operator: bool
-    ) -> List[TaskResolution]:
-        """Ask the matchmaker for an ordered list of AP steps.
+    ) -> Tuple[List[TaskResolution], str]:
+        """Ask the matchmaker for an ordered list of AP steps, and its reasoning.
 
         When it finds nothing: a lone magic step if the caller allowed one, otherwise
         `NoApFoundError`. Steps that leave part of the task uncovered: `NoApFoundError`.
@@ -190,7 +205,7 @@ class Planner:
             logger.info(
                 "Matchmaker resolved steps", step_count=len(ap_list.steps)
             )
-            return ap_list.steps
+            return ap_list.steps, ap_list.reasoning
 
         if not allow_magic_operator:
             logger.info("No APs found for task", reasoning=ap_list.reasoning)
@@ -198,7 +213,7 @@ class Planner:
 
         logger.info("No APs found, falling back to a magic operator",
                     reasoning=ap_list.reasoning)
-        return [TaskResolution(role=task, analytical_pattern_id=MAGIC_STEP_SENTINEL)]
+        return [TaskResolution(role=task, analytical_pattern_id=MAGIC_STEP_SENTINEL)], ap_list.reasoning
 
     async def _fetch_datasets(self, dataset_ids: List[str]) -> List[DatasetSummary]:
         """Fetch every requested dataset concurrently and project it for the LLM."""

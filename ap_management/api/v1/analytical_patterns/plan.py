@@ -40,6 +40,14 @@ class PlanPayload(BaseModel):
             "'magic' operator, instead of failing with 404. Off by default."
         ),
     )
+    verbose: bool = Field(
+        default=False,
+        description=(
+            "Also return `verbose_plan`: the matchmaker's reasoning, the composed steps "
+            "and the suggested parameters with their types. Off by default: the plan "
+            "itself is only `ap` and `state`."
+        ),
+    )
 
 
 async def plan_ap(
@@ -53,7 +61,9 @@ async def plan_ap(
             body.dataset_ids,
             allow_magic_operator=body.allow_magic_operator,
         )
-        return JSONResponse(content=result.model_dump(mode="json", by_alias=True))
+        return JSONResponse(content=result.model_dump(
+            mode="json", by_alias=True,
+            exclude=None if body.verbose else {"verbose_plan"}))
     except NoApFoundError as e:
         raise HTTPException(status_code=404, detail=e.reason)
     except DatasetNotFoundError as e:

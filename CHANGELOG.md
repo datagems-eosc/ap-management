@@ -1,7 +1,9 @@
 ## Features
+- `/plan` returns only the plan, `{ap, state}`, by default. With `verbose: true` it adds `verbose_plan`: the matchmaker's reasoning and steps (new), plus `datasets`, `used_magic_operator` and `instantiation_parameters`, which moved there from the top level. **Breaking** for callers reading those three fields.
 - Add health check 
-- `/plan` returns `state`, the suggested input values keyed by operator, in the shape the DMM executes: `{operator_id: {"inputs": {name: value}}}`. `instantiation_parameters` is unchanged.
+- `/plan` returns `state`, the suggested input values keyed by operator, in the shape the DMM executes: `{operator_id: {"inputs": {name: value}}}`.
 ## Fix
+- The matchmaker no longer sees datasets' `access_urls` (connection strings, which can hold credentials). Its reasoning is returned to the caller, in 404 messages and in `verbose_plan`.
 - Calls to moma-management carry the caller's bearer token. They were anonymous, so against an authenticated moma every AP search and fetch failed with 401 and `/plan` and `/compose` could not work.
 - Dataset summaries list the columns of real datasets. Columns were read from `Table -containedIn-> Column` edges, which no stored dataset has: moma links a column to its table (`Column -source/fileObject-> Table`, and `containedIn` from the column, as of moma 2.18.0). Both directions are read now.
 - AP search asks moma-management for the best APs whatever their score (`search.threshold=0`). Its default cut-off of 0.75 left most real questions with no AP at all.

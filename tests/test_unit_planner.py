@@ -86,8 +86,8 @@ async def test_every_parameter_names_its_operator():
         "translate then haiku", allow_magic_operator=True)
 
     operator_ids = {str(op.id) for op in iter_operators(result.ap)}
-    assert result.instantiation_parameters
-    for parameter in result.instantiation_parameters:
+    assert result.verbose_plan.instantiation_parameters
+    for parameter in result.verbose_plan.instantiation_parameters:
         assert parameter.operator_id in operator_ids
         assert parameter.operator_name
 
@@ -102,11 +102,11 @@ async def test_wired_inputs_get_no_parameter():
     magic_op = next(op for op in iter_operators(result.ap)
                     if "Magic_Operator" in op.labels)
     magic_params = {p.name: p.suggested_value
-                    for p in result.instantiation_parameters
+                    for p in result.verbose_plan.instantiation_parameters
                     if p.operator_id == str(magic_op.id)}
 
     assert magic_params == {INSTRUCTION_INPUT: INSTRUCTION}
-    assert result.used_magic_operator
+    assert result.verbose_plan.used_magic_operator
 
 
 @pytest.mark.asyncio
@@ -120,7 +120,7 @@ async def test_state_keys_inputs_by_operator():
     state = result.model_dump(mode="json")["state"]
 
     assert state[str(magic_op.id)] == {"inputs": {INSTRUCTION_INPUT: INSTRUCTION}}
-    assert set(state) == {p.operator_id for p in result.instantiation_parameters}
+    assert set(state) == {p.operator_id for p in result.verbose_plan.instantiation_parameters}
 
 
 @pytest.mark.asyncio
@@ -146,7 +146,7 @@ async def test_partially_covered_task_is_rejected():
 async def test_gap_without_steps_still_falls_back_to_magic():
     result = await _planner(uncovered=["everything"]).plan(
         "something uncovered", allow_magic_operator=True)
-    assert result.used_magic_operator
+    assert result.verbose_plan.used_magic_operator
 
 
 @pytest.mark.asyncio
@@ -158,12 +158,21 @@ async def test_magic_answers_the_whole_task_when_nothing_matches():
     operators = list(iter_operators(result.ap))
     assert len(operators) == 1
     assert "Magic_Operator" in operators[0].labels
-    assert result.used_magic_operator
+    assert result.verbose_plan.used_magic_operator
 
     instruction = next(
-        p for p in result.instantiation_parameters if p.name == "instruction")
+        p for p in result.verbose_plan.instantiation_parameters if p.name == "instruction")
     assert instruction.suggested_value == INSTRUCTION
     assert instruction.operator_id == str(operators[0].id)
+
+
+@pytest.mark.asyncio
+async def test_verbose_plan_explains_the_choice():
+    result = await _planner(_step(NL_TO_SQL_AP, "Translate NL to SQL")).plan("list users")
+
+    assert result.verbose_plan.reasoning == "stub"
+    assert [(s.analytical_pattern_id, s.role) for s in result.verbose_plan.steps] == [
+        (NL_TO_SQL_AP, "Translate NL to SQL")]
 
 
 @pytest.mark.asyncio
@@ -176,9 +185,9 @@ async def test_incompatible_dataset_is_rejected():
 async def test_compatible_dataset_is_reported():
     result = await _planner(_step(NL_TO_SQL_AP)).plan("list users", [RELATIONAL_DATASET])
 
-    assert [d.id for d in result.datasets] == [RELATIONAL_DATASET]
-    assert "RelationalDatabase" in result.datasets[0].kinds
-    assert not result.used_magic_operator
+    assert [d.id for d in result.verbose_plan.datasets] == [RELATIONAL_DATASET]
+    assert "RelationalDatabase" in result.verbose_plan.datasets[0].kinds
+    assert not result.verbose_plan.used_magic_operator
 
 
 @pytest.mark.asyncio

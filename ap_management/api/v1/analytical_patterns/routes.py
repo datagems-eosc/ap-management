@@ -23,8 +23,8 @@ router.add_api_route(
     responses={
         200: {
             "description": (
-                "Planned AnalyticalPattern returned successfully, together with the "
-                "instantiation parameters required to run each of its operators"
+                "Planned AnalyticalPattern and the input values to run it with "
+                "(`state`), plus `verbose_plan` when `verbose` is set"
             ),
             "model": Dict[str, Any],
         },

@@ -128,12 +128,13 @@ class Matchmaker:
 
 def _user_prompt(task: str, datasets: List[DatasetSummary]) -> str:
     """Datasets go in the user message, not the instructions, so the system prompt stays
-    static and cacheable."""
+    static and cacheable. Their access_urls (connection strings, with credentials) stay
+    out: choosing APs never needs them, and the reasoning is returned to the caller."""
     if not datasets:
         return task
     return (
         f"{task}\n\nAvailable datasets:\n"
-        f"{json.dumps([d.model_dump() for d in datasets], indent=2)}"
+        f"{json.dumps([d.model_dump(exclude={'access_urls'}) for d in datasets], indent=2)}"
     )
 
 
@@ -277,7 +278,7 @@ DATASETS_PROMPT_SECTION = """
 
 The user message lists the datasets the plan must run against. Each dataset has an
 `id`, a `name`, a `description`, `kinds` (the kind of data it holds, e.g.
-`RelationalDatabase`, `PdfSet`), `keywords`, `encoding_formats`, `access_urls` and,
+`RelationalDatabase`, `PdfSet`), `keywords`, `encoding_formats` and,
 for tabular data, `tables` with their columns.
 
 A dataset's kind determines which operators can apply to it — SQL operators need a

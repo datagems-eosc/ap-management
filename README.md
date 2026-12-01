@@ -38,16 +38,22 @@ curl -X POST http://localhost:5000/api/v1/aps/plan \
 | `task` | – | The natural-language task to plan for. |
 | `dataset_ids` | `[]` | Datasets the plan must run against, as returned by cross-dataset-discovery. |
 | `allow_magic_operator` | `false` | Allow uncovered steps to be filled by a generic LLM operator instead of failing with `404`. |
+| `verbose` | `false` | Also return `verbose_plan` (see below). |
 
-The response carries the AP, the datasets it was planned against, and the values of
-every operator input that is not already wired from an upstream operator, in two forms:
+The response is the plan, `{ap, state}`, which the DMM executes as is. `state` holds
+the value of every operator input that is not wired from an upstream operator:
+`{operator_id: {"inputs": {name: value}}}`. The AP Executor's `ApInstance.state` has no
+`inputs` level: use `{op: s["inputs"] for op, s in state.items()}`.
 
-- `state`: what the DMM executes, `{operator_id: {"inputs": {name: value}}}`. Send
-  `{ap, state}` as is.
-- `instantiation_parameters`: one entry per input, with its type, default, suggested
-  value and the `operator_id` it belongs to. The AP Executor's `ApInstance.state` has no
-  `inputs` level (`{operator_id: {name: value}}`), so build it from this list rather than
-  from `state`.
+With `verbose: true` the response also carries `verbose_plan`, which explains the plan
+but is not needed to run it:
+
+- `reasoning`: why the matchmaker chose these APs.
+- `steps`: the composed APs in order, with the role of each.
+- `datasets`: the datasets the plan was checked against.
+- `used_magic_operator`: whether a step is an LLM-backed magic operator.
+- `instantiation_parameters`: the values in `state`, one entry per input, with its type
+  and default.
 
 ## Quick Start
 
