@@ -29,7 +29,7 @@ PDF_DATASET_ID = "d2000000-0000-4000-8000-000000000001"
 
 @pytest.fixture
 def planner(llm: LLM) -> Planner:
-    moma_svc = get_moma_svc()
+    moma_svc = get_moma_svc(None)
     catalog = LocalAPCatalog(_ASSETS_PATH)
     return Planner(
         matchmaker=Matchmaker(llm, catalog),
