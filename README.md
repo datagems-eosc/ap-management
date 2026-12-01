@@ -39,11 +39,15 @@ curl -X POST http://localhost:5000/api/v1/aps/plan \
 | `dataset_ids` | `[]` | Datasets the plan must run against, as returned by cross-dataset-discovery. |
 | `allow_magic_operator` | `false` | Allow uncovered steps to be filled by a generic LLM operator instead of failing with `404`. |
 
-The response carries the AP, the datasets it was planned against, and
-`instantiation_parameters`: one entry per operator input that is not already wired from
-an upstream operator, each tagged with the `operator_id` it belongs to. That keying
-matches the AP Executor's `ApInstance.state` (`{operator_id: {name: value}}`), so a
-caller can hand the plan straight to `POST /api/v1/aps/execute`.
+The response carries the AP, the datasets it was planned against, and the values of
+every operator input that is not already wired from an upstream operator, in two forms:
+
+- `state`: what the DMM executes, `{operator_id: {"inputs": {name: value}}}`. Send
+  `{ap, state}` as is.
+- `instantiation_parameters`: one entry per input, with its type, default, suggested
+  value and the `operator_id` it belongs to. The AP Executor's `ApInstance.state` has no
+  `inputs` level (`{operator_id: {name: value}}`), so build it from this list rather than
+  from `state`.
 
 ## Quick Start
 

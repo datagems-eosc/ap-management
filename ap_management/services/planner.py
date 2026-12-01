@@ -1,5 +1,5 @@
 import asyncio
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import structlog
 from moma_management.domain.analytical_pattern import AnalyticalPattern
@@ -63,6 +63,9 @@ class PlanResult(BaseModel):
     """The AP produced by the planner, plus the parameters needed to instantiate it."""
 
     ap: AnalyticalPattern
+    # What the DMM executes: the suggested value of every caller-supplied input, keyed by
+    # operator node id: {operator_id: {"inputs": {name: value}}}.
+    state: Dict[str, Dict[str, Dict[str, Any]]] = {}
     instantiation_parameters: List[SuggestedParameter]
     datasets: List[DatasetRef] = []
     used_magic_operator: bool = False
@@ -144,10 +147,17 @@ class Planner:
                     ap), [k for d in datasets for k in d.kinds]
             )
 
+        parameters = self._suggest_parameters(
+            task, ap, datasets, magic_instructions)
+        state: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for p in parameters:
+            state.setdefault(p.operator_id, {"inputs": {}})[
+                "inputs"][p.name] = p.suggested_value
+
         return PlanResult(
             ap=ap,
-            instantiation_parameters=self._suggest_parameters(
-                task, ap, datasets, magic_instructions),
+            state=state,
+            instantiation_parameters=parameters,
             datasets=[DatasetRef(id=d.id, name=d.name, kinds=d.kinds)
                       for d in datasets],
             used_magic_operator=bool(magic_instructions),

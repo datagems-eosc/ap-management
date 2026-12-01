@@ -269,7 +269,7 @@
           "name"
         ],
         "title": "DatasetRef",
-        "description": "A dataset the plan was built against. The AP itself holds no dataset nodes -- it\nonly has to be compatible with these."
+        "description": "A dataset the plan was built against, trimmed for the API response.\n\nDeliberately narrower than `DatasetSummary`: the plan response must not carry the\nsummary's `access_urls` (which can hold DB connection strings) or table schemas."
       },
       "Edge": {
         "properties": {
@@ -424,6 +424,18 @@
         "properties": {
           "ap": {
             "$ref": "#/components/schemas/AnalyticalPattern"
+          },
+          "state": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "State",
+            "default": {}
           },
           "instantiation_parameters": {
             "items": {

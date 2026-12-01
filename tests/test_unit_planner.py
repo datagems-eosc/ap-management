@@ -110,6 +110,20 @@ async def test_wired_inputs_get_no_parameter():
 
 
 @pytest.mark.asyncio
+async def test_state_keys_inputs_by_operator():
+    """The DMM executes {ap, state}, with state = {operator_id: {"inputs": {name: value}}}."""
+    result = await _planner(_step(NL_TO_SQL_AP), _step(MAGIC_STEP_SENTINEL, "haiku it")).plan(
+        "translate then haiku", allow_magic_operator=True)
+
+    magic_op = next(op for op in iter_operators(result.ap)
+                    if "Magic_Operator" in op.labels)
+    state = result.model_dump(mode="json")["state"]
+
+    assert state[str(magic_op.id)] == {"inputs": {INSTRUCTION_INPUT: INSTRUCTION}}
+    assert set(state) == {p.operator_id for p in result.instantiation_parameters}
+
+
+@pytest.mark.asyncio
 async def test_magic_is_opt_in():
     with pytest.raises(NoApFoundError):
         await _planner().plan("something uncovered")
