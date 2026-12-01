@@ -6,12 +6,16 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials
+from kiota_abstractions.authentication import AuthenticationProvider
 from kiota_abstractions.authentication.anonymous_authentication_provider import (
     AnonymousAuthenticationProvider,
 )
+from kiota_abstractions.request_information import RequestInformation
 from kiota_http.httpx_request_adapter import HttpxRequestAdapter
 
 from ap_management.internal.llm import LLM
+from ap_management.middlewares.auth import bearer_scheme
 from ap_management.services.ap_catalog.catalog import APCatalog
 from ap_management.services.ap_catalog.local_catalog import LocalAPCatalog
 from ap_management.services.ap_catalog.moma_catalog import MomaCatalog
@@ -51,11 +55,28 @@ def get_llm() -> LLM:
     return LLM(api_base, model, api_key, ssl_verify=ssl_verify)
 
 
-def get_moma_svc() -> MomaManagementClient:
-    # TODO: Handle auth
+class ForwardedBearer(AuthenticationProvider):
+    """Sends the caller's own bearer token to moma-management, which checks it itself."""
+
+    def __init__(self, token: str):
+        self.token = token
+
+    async def authenticate_request(
+        self, request: RequestInformation, additional_authentication_context: dict = {}
+    ) -> None:
+        request.headers.try_add("Authorization", f"Bearer {self.token}")
+
+
+def get_moma_svc(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+) -> MomaManagementClient:
+    """A moma-management client acting as the caller: their token, if any, is forwarded."""
     base_url = getenv("MOMA_MANAGEMENT_BASE_URL",
                       "http://moma-management:5000")
-    adapter = HttpxRequestAdapter(AnonymousAuthenticationProvider())
+    adapter = HttpxRequestAdapter(
+        ForwardedBearer(credentials.credentials) if credentials
+        else AnonymousAuthenticationProvider()
+    )
     adapter.base_url = base_url
 
     return MomaManagementClient(adapter)
