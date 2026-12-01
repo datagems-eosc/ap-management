@@ -135,7 +135,7 @@
         },
         "responses": {
           "200": {
-            "description": "Planned AnalyticalPattern returned successfully, together with the instantiation parameters required to run each of its operators",
+            "description": "Planned AnalyticalPattern and the input values to run it with (`state`), plus `verbose_plan` when `verbose` is set",
             "content": {
               "application/json": {
                 "schema": {
@@ -412,6 +412,12 @@
             "title": "Allow Magic Operator",
             "description": "Allow steps no catalogued AP covers to be filled by a generic LLM-backed 'magic' operator, instead of failing with 404. Off by default.",
             "default": false
+          },
+          "verbose": {
+            "type": "boolean",
+            "title": "Verbose",
+            "description": "Also return `verbose_plan`: the matchmaker's reasoning, the composed steps and the suggested parameters with their types. Off by default: the plan itself is only `ap` and `state`.",
+            "default": false
           }
         },
         "type": "object",
@@ -437,34 +443,23 @@
             "title": "State",
             "default": {}
           },
-          "instantiation_parameters": {
-            "items": {
-              "$ref": "#/components/schemas/SuggestedParameter"
-            },
-            "type": "array",
-            "title": "Instantiation Parameters"
-          },
-          "datasets": {
-            "items": {
-              "$ref": "#/components/schemas/DatasetRef"
-            },
-            "type": "array",
-            "title": "Datasets",
-            "default": []
-          },
-          "used_magic_operator": {
-            "type": "boolean",
-            "title": "Used Magic Operator",
-            "default": false
+          "verbose_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerbosePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
         "required": [
-          "ap",
-          "instantiation_parameters"
+          "ap"
         ],
         "title": "PlanResult",
-        "description": "The AP produced by the planner, plus the parameters needed to instantiate it."
+        "description": "The AP produced by the planner and the values to run it with."
       },
       "Properties": {
         "properties": {
@@ -536,6 +531,26 @@
         "title": "SuggestedParameter",
         "description": "An instantiation parameter, with a value suggested from the task text."
       },
+      "TaskResolution": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "What this AP contributes in the pipeline, e.g. 'Translate NL query to SQL'."
+          },
+          "analytical_pattern_id": {
+            "type": "string",
+            "title": "Analytical Pattern Id",
+            "description": "The 'id' field from the APSummary returned by search_aps."
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "analytical_pattern_id"
+        ],
+        "title": "TaskResolution"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -575,6 +590,52 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VerbosePlan": {
+        "properties": {
+          "reasoning": {
+            "type": "string",
+            "title": "Reasoning",
+            "description": "Why the matchmaker chose these APs."
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/TaskResolution"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "The APs composed into the plan, in order, with the role of each."
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetRef"
+            },
+            "type": "array",
+            "title": "Datasets",
+            "default": []
+          },
+          "used_magic_operator": {
+            "type": "boolean",
+            "title": "Used Magic Operator",
+            "default": false
+          },
+          "instantiation_parameters": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestedParameter"
+            },
+            "type": "array",
+            "title": "Instantiation Parameters",
+            "description": "The values in `state`, one entry per input, with its type and default.",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "reasoning",
+          "steps"
+        ],
+        "title": "VerbosePlan",
+        "description": "How the plan was made. For debugging and UIs: nothing here is needed to run it."
       }
     },
     "securitySchemes": {

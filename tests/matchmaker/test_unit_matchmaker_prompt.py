@@ -17,6 +17,7 @@ from ap_management.services.matchmaker.matchmaker import (
     AnnotatedAPSummary,
     Matchmaker,
     _system_prompt,
+    _user_prompt,
 )
 
 ASSETS = Path(__file__).parent.parent.parent / "assets"
@@ -84,3 +85,14 @@ async def _run_search(catalog, datasets):
     except Exception:
         pass
     return await captured["tool"]("t")
+
+
+def test_user_prompt_hides_connection_strings():
+    """The matchmaker's reasoning goes back to the caller, so it must never see credentials."""
+    dataset = DatasetSummary(id="d1", name="db", kinds=["RelationalDatabase"],
+                             access_urls=["postgresql://user:secret@host/db"])
+
+    prompt = _user_prompt("list users", [dataset])
+
+    assert "secret" not in prompt
+    assert "RelationalDatabase" in prompt

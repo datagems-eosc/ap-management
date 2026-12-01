@@ -60,7 +60,7 @@ async def test_plan_three_steps(planner: Planner):
     )
     assert isinstance(result.ap, AnalyticalPattern)
     nl_param = next(
-        p for p in result.instantiation_parameters if p.name == "nl")
+        p for p in result.verbose_plan.instantiation_parameters if p.name == "nl")
     assert "30" in nl_param.suggested_value
 
 
@@ -89,8 +89,8 @@ async def test_plan_with_a_compatible_dataset(planner: Planner):
     )
 
     assert isinstance(result.ap, AnalyticalPattern)
-    assert [d.id for d in result.datasets] == [RELATIONAL_DATASET_ID]
-    assert "RelationalDatabase" in result.datasets[0].kinds
+    assert [d.id for d in result.verbose_plan.datasets] == [RELATIONAL_DATASET_ID]
+    assert "RelationalDatabase" in result.verbose_plan.datasets[0].kinds
 
 
 @pytest.mark.asyncio
@@ -113,13 +113,13 @@ async def test_magic_operator_answers_an_uncovered_task(planner: Planner):
         allow_magic_operator=True,
     )
 
-    assert result.used_magic_operator
+    assert result.verbose_plan.used_magic_operator
     magic_ops = [
         op for op in iter_operators(result.ap) if "Magic_Operator" in op.labels]
     assert len(magic_ops) == 1
 
     instruction = next(
-        p for p in result.instantiation_parameters if p.name == INSTRUCTION_INPUT)
+        p for p in result.verbose_plan.instantiation_parameters if p.name == INSTRUCTION_INPUT)
     assert instruction.operator_id == str(magic_ops[0].id)
     assert instruction.suggested_value
 
@@ -134,7 +134,7 @@ async def test_magic_operator_fills_a_mid_chain_gap(planner: Planner):
         allow_magic_operator=True,
     )
 
-    assert result.used_magic_operator
+    assert result.verbose_plan.used_magic_operator
     operators = list(iter_operators(result.ap))
     assert len(operators) >= 2
     assert any("Magic_Operator" in op.labels for op in operators)
