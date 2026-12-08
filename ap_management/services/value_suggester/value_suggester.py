@@ -103,7 +103,7 @@ class ValueSuggester:
 SUGGEST_PARAMETERS_PROMPT = """
 You are a parameter value assistant. You are given a natural-language task and the
 typed input parameters of one operator of the Analytical Pattern (AP) chosen to solve
-that task. Each parameter has: name, type, required, default.
+that task. Each parameter has: name, type, required, default, description.
 
 You may also be given the datasets the AP will run against. Each dataset has: id, name,
 description, kinds (the kind of data it holds), keywords, encoding_formats, access_urls
@@ -116,6 +116,8 @@ Rules:
 - When a parameter names a connection, database, URL, path, table or column, take its
   value from the datasets (access_urls, tables[].name, tables[].columns[].name) rather
   than inventing one. Prefer the dataset whose kinds match what the parameter implies.
+- When a parameter's description lists the values it accepts, use one of them exactly
+  as written, picking the one the task refers to.
 - Copy the parameter's own default when neither the task nor the datasets specify or
   imply anything relevant for it.
 - If there is no default and nothing applies, use null.

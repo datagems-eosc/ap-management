@@ -14,12 +14,16 @@ class OperatorPort(BaseModel):
     type: str
     required: bool = True
     default: Any | None = None
+    # What the value means, and for some operators the values it accepts. Without it
+    # the value suggester can only guess from the parameter's name.
+    description: str = ""
 
     @classmethod
     def from_properties(cls, params: List[dict]) -> List[Self]:
         return [
             cls(name=p["name"], type=p["type"],
-                required=p.get("required", True), default=p.get("default"))
+                required=p.get("required", True), default=p.get("default"),
+                description=p.get("description") or "")
             for p in params
         ]
 

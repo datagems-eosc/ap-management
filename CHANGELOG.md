@@ -1,4 +1,5 @@
 ## Features
+- The value suggester sees each parameter's `description`, so it picks from the values an operator lists (e.g. the MathE topics) instead of guessing from the parameter's name.
 - `/plan` returns only the plan, `{ap, state}`, by default. With `verbose: true` it adds `verbose_plan`: the matchmaker's reasoning and steps (new), plus `datasets`, `used_magic_operator` and `instantiation_parameters`, which moved there from the top level. **Breaking** for callers reading those three fields.
 - Add health check 
 - `/plan` returns `state`, the suggested input values keyed by operator, in the shape the DMM executes: `{operator_id: {"inputs": {name: value}}}`.
