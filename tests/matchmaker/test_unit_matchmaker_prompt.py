@@ -134,3 +134,38 @@ async def test_an_invented_ap_id_is_sent_back_for_correction():
     assert result.steps[0].analytical_pattern_id == real_id
     assert len(prompts) == 2
     assert "text-to-sql-conversion" in prompts[1] and real_id in prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_empty_steps_without_a_search_are_sent_back_once():
+    """Qwen sometimes answers "no steps" without calling search_aps at all; that is a
+    skipped search, not an empty catalogue, so the matchmaker asks it to search."""
+    catalog = _StubCatalog()
+    real_id = str(catalog._aps[0].root.id)
+    prompts = []
+
+    def answer(steps):
+        return type("R", (), {"text": json.dumps({"reasoning": "r", "steps": steps})})()
+
+    class _Agent:
+        def __init__(self, tool):
+            self.tool = tool
+
+        def create_session(self):
+            return None
+
+        async def run(self, prompt, session=None, **kw):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return answer([])
+            await self.tool("t")
+            return answer([{"role": "x", "analytical_pattern_id": real_id}])
+
+    class _LLM:
+        def create_agent(self, name, instructions, tools=None, **kw):
+            return _Agent(tools[0])
+
+    result = await Matchmaker(_LLM(), catalog).resolve("t")
+
+    assert [s.analytical_pattern_id for s in result.steps] == [real_id]
+    assert len(prompts) == 2 and "search_aps" in prompts[1]

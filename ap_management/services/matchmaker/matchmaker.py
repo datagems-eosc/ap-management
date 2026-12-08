@@ -76,6 +76,7 @@ class Matchmaker:
         datasets = datasets or []
         # Every id search_aps has shown the model: the only ids a step may use.
         known_ids: set[str] = {MAGIC_STEP_SENTINEL} if allow_magic_operator else set()
+        searches = 0
 
         async def search_aps(task: str) -> List[APSummary]:
             """
@@ -83,6 +84,8 @@ class Matchmaker:
             given task. Returns a list of relevant APSummary objects, which contain the AP id, name, description,
             and which of the available datasets each AP can run against.
             """
+            nonlocal searches
+            searches += 1
             aps = await self.catalog.search(task)
             known_ids.update(str(ap.root.id) for ap in aps)
             if not datasets:
@@ -104,27 +107,40 @@ class Matchmaker:
         )
         session = agent.create_session()
         prompt = _user_prompt(task, datasets)
-        response = await agent.run(prompt, session=session)
 
-        result: ProblemResolution
-        text = ""
-        try:
+        async def parse(response) -> ProblemResolution:
             # NOTE: The backend LLMs used doesn't support the responses API.
             # One consequence of this is that using both tools and structured output at the same time will not work.
             # @see https://github.com/BerriAI/litellm/issues/18381
             # Instead, we try to enforce the structured output by parsing the LLM response as JSON.
             # If that fails, we make a second call to the LLM without tools but with the structured output enforced.
             text = response.text
-            match = re.search(
-                r"```(?:json)?\s*(\{.*?})\s*```", text, re.DOTALL)
-            if match:
-                text = match.group(1)
-            result = ProblemResolution.model_validate_json(text)
-        except Exception:
-            logger.debug(
-                f"Could not parse LLM response as JSON: {text}. Retrying with a second call to the LLM.")
-            fallback = await agent.run(prompt, session=session, tools=[], options={"response_format": ProblemResolution})
-            result = ProblemResolution.model_validate_json(fallback.text)
+            try:
+                match = re.search(
+                    r"```(?:json)?\s*(\{.*?})\s*```", text, re.DOTALL)
+                if match:
+                    text = match.group(1)
+                return ProblemResolution.model_validate_json(text)
+            except Exception:
+                logger.debug(
+                    f"Could not parse LLM response as JSON: {text}. Retrying with a second call to the LLM.")
+                fallback = await agent.run(prompt, session=session, tools=[], options={"response_format": ProblemResolution})
+                return ProblemResolution.model_validate_json(fallback.text)
+
+        result = await parse(await agent.run(prompt, session=session))
+
+        # Qwen now and then writes a sound decomposition in `reasoning` but answers with no
+        # steps without calling search_aps once (1 plan in ~16 on GRICAD). Empty steps
+        # then mean "never looked", not "the catalogue has nothing": send it back once.
+        if not result.steps and searches == 0:
+            logger.warning("Matchmaker returned no steps without searching, asking it to search")
+            retry = await agent.run(
+                "You returned no steps without calling search_aps, so you cannot know the "
+                "catalogue lacks a matching AP. Call search_aps for each transformation the "
+                "task asks for, then give your final answer as raw JSON.",
+                session=session,
+            )
+            result = await parse(retry)
 
         # The prompt forbids inventing ids, but small models still do now and then
         # (e.g. "text-to-sql-conversion"). One correction round in the same session is
