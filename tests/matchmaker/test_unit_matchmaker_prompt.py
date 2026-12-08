@@ -4,6 +4,7 @@ A dataset-free request that still saw the datasets rules would be told to "rejec
 whose compatible_dataset_ids is empty" while every AP it is shown has exactly that --
 a contradiction that pushes the model toward returning no steps at all.
 """
+import json
 from pathlib import Path
 
 import pytest
@@ -96,3 +97,40 @@ def test_user_prompt_hides_connection_strings():
 
     assert "secret" not in prompt
     assert "RelationalDatabase" in prompt
+
+
+@pytest.mark.asyncio
+async def test_an_invented_ap_id_is_sent_back_for_correction():
+    """Small models sometimes return an id search_aps never showed them; the matchmaker
+    asks once for a correction instead of letting the planner fail on it."""
+    catalog = _StubCatalog()
+    real_id = str(catalog._aps[0].root.id)
+    prompts = []
+
+    def answer(ap_id):
+        return type("R", (), {"text": json.dumps({
+            "reasoning": "r", "steps": [{"role": "x", "analytical_pattern_id": ap_id}]})})()
+
+    class _Agent:
+        def __init__(self, tool):
+            self.tool = tool
+
+        def create_session(self):
+            return None
+
+        async def run(self, prompt, session=None, **kw):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                await self.tool("t")
+                return answer("text-to-sql-conversion")
+            return answer(real_id)
+
+    class _LLM:
+        def create_agent(self, name, instructions, tools=None, **kw):
+            return _Agent(tools[0])
+
+    result = await Matchmaker(_LLM(), catalog).resolve("t")
+
+    assert result.steps[0].analytical_pattern_id == real_id
+    assert len(prompts) == 2
+    assert "text-to-sql-conversion" in prompts[1] and real_id in prompts[1]

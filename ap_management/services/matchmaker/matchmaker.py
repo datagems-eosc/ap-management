@@ -74,6 +74,8 @@ class Matchmaker:
         allow_magic_operator: bool = False,
     ) -> ProblemResolution:
         datasets = datasets or []
+        # Every id search_aps has shown the model: the only ids a step may use.
+        known_ids: set[str] = {MAGIC_STEP_SENTINEL} if allow_magic_operator else set()
 
         async def search_aps(task: str) -> List[APSummary]:
             """
@@ -82,6 +84,7 @@ class Matchmaker:
             and which of the available datasets each AP can run against.
             """
             aps = await self.catalog.search(task)
+            known_ids.update(str(ap.root.id) for ap in aps)
             if not datasets:
                 # With no datasets to check against, an empty compatible_dataset_ids on
                 # every result would read as "incompatible with everything" -- omit it.
@@ -122,6 +125,21 @@ class Matchmaker:
                 f"Could not parse LLM response as JSON: {text}. Retrying with a second call to the LLM.")
             fallback = await agent.run(prompt, session=session, tools=[], options={"response_format": ProblemResolution})
             result = ProblemResolution.model_validate_json(fallback.text)
+
+        # The prompt forbids inventing ids, but small models still do now and then
+        # (e.g. "text-to-sql-conversion"). One correction round in the same session is
+        # cheaper than the user retrying the whole plan.
+        unknown = [s.analytical_pattern_id for s in result.steps
+                   if s.analytical_pattern_id not in known_ids]
+        if unknown:
+            logger.warning("Matchmaker returned unknown AP ids %s, asking it to correct them", unknown)
+            correction = (
+                f"These ids are not in the catalogue: {unknown}. Use only ids from this list: "
+                f"{sorted(known_ids)}. Return the corrected answer."
+            )
+            fixed = await agent.run(correction, session=session, tools=[],
+                                    options={"response_format": ProblemResolution})
+            result = ProblemResolution.model_validate_json(fixed.text)
 
         return result
 

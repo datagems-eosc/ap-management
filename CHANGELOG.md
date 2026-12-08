@@ -5,6 +5,7 @@
 - Add health check 
 - `/plan` returns `state`, the suggested input values keyed by operator, in the shape the DMM executes: `{operator_id: {"inputs": {name: value}}}`.
 ## Fix
+- When the matchmaker answers with an AP id that `search_aps` never returned (the model sometimes makes one up, e.g. `text-to-sql-conversion`), it is asked once to correct it. This was the occasional "AP not found" on /plan.
 - The matchmaker no longer sees datasets' `access_urls` (connection strings, which can hold credentials). Its reasoning is returned to the caller, in 404 messages and in `verbose_plan`.
 - Calls to moma-management carry the caller's bearer token. They were anonymous, so against an authenticated moma every AP search and fetch failed with 401 and `/plan` and `/compose` could not work.
 - Dataset summaries list the columns of real datasets. Columns were read from `Table -containedIn-> Column` edges, which no stored dataset has: moma links a column to its table (`Column -source/fileObject-> Table`, and `containedIn` from the column, as of moma 2.18.0). Both directions are read now.
