@@ -78,7 +78,9 @@ class Matchmaker:
         known_ids: set[str] = {MAGIC_STEP_SENTINEL} if allow_magic_operator else set()
         searches = 0
 
-        async def search_aps(task: str) -> List[APSummary]:
+        # The parameter must be named `query`: the prompt documents search_aps(query), and a
+        # call with any other argument name fails validation before the search runs.
+        async def search_aps(query: str) -> List[APSummary]:
             """
             Search the AP catalog for Analytical Patterns relevant to the
             given task. Returns a list of relevant APSummary objects, which contain the AP id, name, description,
@@ -86,7 +88,7 @@ class Matchmaker:
             """
             nonlocal searches
             searches += 1
-            aps = await self.catalog.search(task)
+            aps = await self.catalog.search(query)
             known_ids.update(str(ap.root.id) for ap in aps)
             if not datasets:
                 # With no datasets to check against, an empty compatible_dataset_ids on

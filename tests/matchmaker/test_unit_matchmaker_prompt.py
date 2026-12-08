@@ -4,6 +4,8 @@ A dataset-free request that still saw the datasets rules would be told to "rejec
 whose compatible_dataset_ids is empty" while every AP it is shown has exactly that --
 a contradiction that pushes the model toward returning no steps at all.
 """
+import asyncio
+import inspect
 import json
 from pathlib import Path
 
@@ -169,3 +171,20 @@ async def test_empty_steps_without_a_search_are_sent_back_once():
 
     assert [s.analytical_pattern_id for s in result.steps] == [real_id]
     assert len(prompts) == 2 and "search_aps" in prompts[1]
+
+
+def test_search_aps_argument_matches_the_prompt():
+    """The prompt documents search_aps(query: str); the tool must accept that name, or
+    every search the model makes as told fails validation."""
+    captured = {}
+
+    class _LLM:
+        def create_agent(self, name, instructions, tools=None, **kw):
+            captured["tool"] = tools[0]
+            raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(Matchmaker(_LLM(), _StubCatalog()).resolve("t"))
+
+    assert "search_aps(query: str)" in DECOMPOSE_PROMPT
+    assert list(inspect.signature(captured["tool"]).parameters) == ["query"]
