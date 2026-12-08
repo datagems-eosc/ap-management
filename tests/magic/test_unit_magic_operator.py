@@ -111,6 +111,17 @@ async def test_upstream_outputs_are_offered_to_the_model():
 
 
 @pytest.mark.asyncio
+async def test_payload_input_takes_the_upstream_output_type(builder: MagicOperatorBuilder):
+    """An object output (e.g. a whole operator response) chains into the magic step
+    because SimpleComposition only wires equal types."""
+    ap, _ = await builder.build(
+        "explain it", upstream_outputs=[OperatorPort(name="query", type="object")])
+
+    inputs = next(iter_operators(ap)).properties["inputs"]
+    assert next(i for i in inputs if i["name"] == SPEC.input_name)["type"] == "object"
+
+
+@pytest.mark.asyncio
 async def test_composes_onto_a_catalogue_ap_without_an_llm(builder: MagicOperatorBuilder):
     """Naming the payload input after the upstream output lets SimpleComposition stitch
     the chain, so a mid-chain magic step needs no agentic fallback."""

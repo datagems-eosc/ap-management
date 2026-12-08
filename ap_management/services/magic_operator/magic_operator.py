@@ -101,7 +101,11 @@ class MagicOperatorBuilder:
             `instruction` input value at run time.
         """
         spec = self._generate_spec(task, role, upstream_outputs or [], datasets or [])
-        ap = self._assemble(spec)
+        # The payload input takes the type of the upstream output it is named after, so
+        # SimpleComposition (which needs equal types) can chain it after any operator.
+        payload_type = next(
+            (o.type for o in upstream_outputs or [] if o.name == spec.input_name), "string")
+        ap = self._assemble(spec, payload_type)
 
         ok, errors = await validate_ap(self.moma_svc, ap)
         if not ok:
@@ -146,7 +150,7 @@ class MagicOperatorBuilder:
             response_format=MagicOperatorSpec,
         )
 
-    def _assemble(self, spec: MagicOperatorSpec) -> AnalyticalPattern:
+    def _assemble(self, spec: MagicOperatorSpec, payload_type: str) -> AnalyticalPattern:
         """Assemble the PG-JSON graph: an AP root and one operator, joined by consist_of."""
         ap_id = uuid4()
         operator_id = uuid4()
@@ -167,7 +171,7 @@ class MagicOperatorBuilder:
                 },
                 {
                     "name": spec.input_name,
-                    "type": "string",
+                    "type": payload_type,
                     "required": True,
                     "default": "",
                 },
@@ -226,7 +230,7 @@ Rules for `instruction`:
 - Do not invent facts about the data that aren't stated in the task or the datasets.
 
 Rules for `input_name`:
-- When the preceding step's outputs are given, copy the name of the string output this
+- When the preceding step's outputs are given, copy the name of the output this
   step consumes, exactly as written. This lets the two steps be wired together directly.
 - Otherwise choose a short, descriptive snake_case name for what the operator consumes.
 """
