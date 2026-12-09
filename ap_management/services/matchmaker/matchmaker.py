@@ -131,15 +131,16 @@ class Matchmaker:
 
         result = await parse(await agent.run(prompt, session=session))
 
-        # Qwen now and then writes a sound decomposition in `reasoning` but answers with no
-        # steps without calling search_aps once (1 plan in ~16 on GRICAD). Empty steps
-        # then mean "never looked", not "the catalogue has nothing": send it back once.
-        if not result.steps and searches == 0:
-            logger.warning("Matchmaker returned no steps without searching, asking it to search")
+        # Qwen now and then answers without calling search_aps once (about 1 plan in 12 on
+        # GRICAD): no steps, or one magic step for the whole task, while its reasoning
+        # names the right APs. An answer given without looking cannot claim the catalogue
+        # lacks an AP: send it back once.
+        if searches == 0:
+            logger.warning("Matchmaker answered without searching, asking it to search")
             retry = await agent.run(
-                "You returned no steps without calling search_aps, so you cannot know the "
-                "catalogue lacks a matching AP. Call search_aps for each transformation the "
-                "task asks for, then give your final answer as raw JSON.",
+                "You answered without calling search_aps, so you cannot know which APs the "
+                "catalogue has. Call search_aps for each transformation the task asks for, "
+                "then give your final answer as raw JSON.",
                 session=session,
             )
             result = await parse(retry)

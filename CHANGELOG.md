@@ -6,7 +6,7 @@
 - `/plan` returns `state`, the suggested input values keyed by operator, in the shape the DMM executes: `{operator_id: {"inputs": {name: value}}}`.
 ## Fix
 - The `search_aps` tool takes `query`, the argument name the matchmaker prompt documents. It took `task`, so a model following the prompt had its searches rejected, and after 3 rejections the plan fell back to a single magic step.
-- When the matchmaker answers with no steps without calling `search_aps` even once (Qwen does this about 1 plan in 16), it is asked once to search. This was the remaining random 404 on /plan, or a single whole-task magic step when the magic operator is allowed.
+- When the matchmaker answers without calling `search_aps` even once (Qwen does this about 1 plan in 12), it is asked once to search. Such an answer had no steps, which gave the random 404 on /plan, or a single whole-task magic step when the magic operator is allowed. (v1.12.1 only caught the no-steps case.)
 - When the matchmaker answers with an AP id that `search_aps` never returned (the model sometimes makes one up, e.g. `text-to-sql-conversion`), it is asked once to correct it. This was the occasional "AP not found" on /plan.
 - The matchmaker no longer sees datasets' `access_urls` (connection strings, which can hold credentials). Its reasoning is returned to the caller, in 404 messages and in `verbose_plan`.
 - Calls to moma-management carry the caller's bearer token. They were anonymous, so against an authenticated moma every AP search and fetch failed with 401 and `/plan` and `/compose` could not work.

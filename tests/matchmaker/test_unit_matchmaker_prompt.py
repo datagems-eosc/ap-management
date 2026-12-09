@@ -139,9 +139,14 @@ async def test_an_invented_ap_id_is_sent_back_for_correction():
 
 
 @pytest.mark.asyncio
-async def test_empty_steps_without_a_search_are_sent_back_once():
-    """Qwen sometimes answers "no steps" without calling search_aps at all; that is a
-    skipped search, not an empty catalogue, so the matchmaker asks it to search."""
+@pytest.mark.parametrize("first_steps", [
+    [],
+    [{"role": "Generate and explain the questions", "analytical_pattern_id": MAGIC_STEP_SENTINEL}],
+])
+async def test_an_answer_without_a_search_is_sent_back_once(first_steps):
+    """Qwen sometimes answers without calling search_aps at all, with no steps or with a
+    single whole-task magic step; that is a skipped search, not an empty catalogue, so
+    the matchmaker asks it to search."""
     catalog = _StubCatalog()
     real_id = str(catalog._aps[0].root.id)
     prompts = []
@@ -159,7 +164,7 @@ async def test_empty_steps_without_a_search_are_sent_back_once():
         async def run(self, prompt, session=None, **kw):
             prompts.append(prompt)
             if len(prompts) == 1:
-                return answer([])
+                return answer(first_steps)
             await self.tool("t")
             return answer([{"role": "x", "analytical_pattern_id": real_id}])
 
@@ -167,7 +172,7 @@ async def test_empty_steps_without_a_search_are_sent_back_once():
         def create_agent(self, name, instructions, tools=None, **kw):
             return _Agent(tools[0])
 
-    result = await Matchmaker(_LLM(), catalog).resolve("t")
+    result = await Matchmaker(_LLM(), catalog).resolve("t", allow_magic_operator=True)
 
     assert [s.analytical_pattern_id for s in result.steps] == [real_id]
     assert len(prompts) == 2 and "search_aps" in prompts[1]
