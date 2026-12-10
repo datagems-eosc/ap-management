@@ -1,6 +1,6 @@
 import logging
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 
@@ -33,7 +33,19 @@ class LocalAPCatalog(APCatalog):
         """
         Retrieve an Analytical Pattern by its ID.
         """
+        ap = await self.find(id)
+        if ap is None:
+            raise ValueError(f"AP with id {id} not found")
+        return ap
+
+    async def find(self, id: str) -> Optional[AnalyticalPattern]:
         for ap in self.catalog:
             if str(ap.root.id) == id:
-                return ap
-        raise ValueError(f"AP with id {id} not found")
+                # A copy: the composer edits the AP it is given, which must not change the
+                # catalog's own (moma hands out a fresh one on every request).
+                return ap.model_copy(deep=True)
+        return None
+
+    async def save(self, ap: AnalyticalPattern) -> None:
+        """In memory only: the catalog is read from files and never written back."""
+        self.catalog.append(ap.model_copy(deep=True))

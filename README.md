@@ -57,6 +57,26 @@ but is not needed to run it:
 - `instantiation_parameters`: the values in `state`, one entry per input, with its type
   and default.
 
+### Saved compositions
+
+With `SAVE_GENERATED_APS_IN_MOMA=true`, a plan that composes two or more catalogued APs is
+saved in moma-management as an AP of its own, so that its runs are recorded under an AP
+moma knows (the AP Executor records each run as an Evaluation of its AP). The saved AP:
+
+- has a fixed id, derived from the step APs in order and their operators' names and
+  versions. Planning the same chain again reuses the saved AP instead of saving a new one;
+  a new operator version gives a new composition.
+- is named after its steps (`Text to SQL → Execute SQL`), describes them in turn, and lists
+  them in `composedFrom`.
+- has new ids for its operators and for the ResultType nodes between them: moma refuses an
+  AP whose operators belong to another AP.
+- is a template: the requested datasets are bound in the returned plan only.
+
+Plans with a magic step are not saved (their operator is written for one question), and
+neither are `POST /compose` results. Saving is best effort: when moma-management refuses
+or fails, the plan is returned anyway and only its runs go unrecorded. moma-management
+must be v2.23.2 or later to read a saved composition back.
+
 ## Quick Start
 
 ```bash
@@ -85,6 +105,7 @@ Configuration is managed through environment variables (see `.env.example`):
 | `ROOT_PATH` | API root path for reverse-proxy deployments | – | No |
 | `MOMA_VERSION` | MoMa Management image version (used in docker-compose) | – | No |
 | `MAGIC_OPERATOR_NAME` | Operator node name the planner emits for a magic step; slugified into its Consul service name | `Magic Operator` | No |
+| `SAVE_GENERATED_APS_IN_MOMA` | `true` saves each new composition of catalogued APs in moma-management (see [Saved compositions](#saved-compositions)). Otherwise ap-management never writes to moma | `false` | No |
 | `MAGIC_OPERATOR_VERSION` | Pins the magic operator's Consul lookup to a `Service.Meta.version` | – | No |
 
 > Using the magic operator requires a deployed [magic operator](https://github.com/SoTrx/ap-executor/tree/master/magic_operator) registered in Consul under the slugified `MAGIC_OPERATOR_NAME`, whose own config declares an `instruction` input and a payload input. See [Configuration](docs/docs/configuration.md) for the exact contract.

@@ -23,7 +23,7 @@ from ap_management.services.matchmaker.matchmaker import (
     ProblemResolution,
     TaskResolution,
 )
-from ap_management.services.planner import Planner
+from ap_management.services.planner import Planner, _composition_id
 from ap_management.services.planner_exceptions import (
     DatasetBindingError,
     DatasetNotFoundError,
@@ -64,15 +64,16 @@ class _StubMatchmaker:
             reasoning="stub", steps=self.steps, uncovered=self.uncovered)
 
 
-def _planner(*steps: TaskResolution, uncovered=()) -> Planner:
+def _planner(*steps: TaskResolution, uncovered=(), catalog=None, save=False) -> Planner:
     llm = _StubLLM()
     return Planner(
         matchmaker=_StubMatchmaker(*steps, uncovered=uncovered),
         composer=Composer(strategies=[SimpleComposition()], moma_svc=None),
-        ap_catalog=LocalAPCatalog(ASSETS),
+        ap_catalog=catalog or LocalAPCatalog(ASSETS),
         value_suggester=ValueSuggester(llm),
         dataset_catalog=LocalDatasetCatalog(ASSETS / "datasets"),
         magic_operator_builder=MagicOperatorBuilder(llm, None),
+        save_generated_aps=save,
     )
 
 
@@ -258,3 +259,74 @@ async def test_a_data_input_without_its_dataset_is_rejected():
 async def test_a_typed_data_input_needs_that_kind_of_dataset():
     with pytest.raises(NoCompatibleDatasetError, match="Text to SQL requires RelationalDatabase"):
         await _planner(_step(TEXT_TO_SQL_AP)).plan("count students", [PDF_DATASET])
+
+
+# ---- Saved compositions (SAVE_GENERATED_APS_IN_MOMA) ----
+
+async def _chain(catalog, save=True):
+    return await _planner(_step(TEXT_TO_SQL_AP), _step(EXECUTE_SQL_AP),
+                          catalog=catalog, save=save).plan("count students", [RELATIONAL_DATASET])
+
+
+@pytest.mark.asyncio
+async def test_a_composition_is_saved_once_as_a_catalogue_ap_of_its_own():
+    catalog = LocalAPCatalog(ASSETS)
+    size = len(catalog.catalog)
+    catalogued_ops = {str(op.id) for id in (TEXT_TO_SQL_AP, EXECUTE_SQL_AP)
+                      for op in iter_operators(await catalog.get(id))}
+
+    first = await _chain(catalog)
+
+    saved = await catalog.find(str(first.ap.root.id))
+    assert saved is not None and len(catalog.catalog) == size + 1
+    assert saved.root.properties["name"] == "Text to SQL → Execute SQL"
+    assert saved.root.properties["composedFrom"] == [TEXT_TO_SQL_AP, EXECUTE_SQL_AP]
+    # moma refuses operators that already belong to another AP.
+    assert not {str(op.id) for op in iter_operators(saved)} & catalogued_ops
+    # Saved as a template: the dataset is bound in the plan only.
+    assert DB_NODE not in {str(n.id) for n in saved.nodes}
+    assert DB_NODE in {str(n.id) for n in first.ap.nodes}
+    # The plan runs what moma holds: same root, same steps.
+    assert {str(op.id) for op in iter_operators(first.ap)} == {
+        str(op.id) for op in iter_operators(saved)}
+
+    second = await _chain(catalog)
+    assert second.ap.root.id == first.ap.root.id
+    assert len(catalog.catalog) == size + 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_operator_version_gives_a_new_composition():
+    catalog = LocalAPCatalog(ASSETS)
+    parts = [await catalog.get(TEXT_TO_SQL_AP), await catalog.get(EXECUTE_SQL_AP)]
+    before = _composition_id(parts)
+    next(iter_operators(parts[1])).properties["version"] = "2.0.0"
+    assert _composition_id(parts) != before
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_saved_when_switched_off_nor_for_one_step_or_magic_plans():
+    catalog = LocalAPCatalog(ASSETS)
+    size = len(catalog.catalog)
+
+    off = await _chain(catalog, save=False)
+    await _planner(_step(TEXT_TO_SQL_AP), catalog=catalog, save=True).plan(
+        "count students", [RELATIONAL_DATASET])
+    await _planner(_step(NL_TO_SQL_AP), _step(MAGIC_STEP_SENTINEL, "haiku it"),
+                   catalog=catalog, save=True).plan("translate then haiku", allow_magic_operator=True)
+
+    assert len(catalog.catalog) == size
+    assert await catalog.find(str(off.ap.root.id)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_save_still_returns_the_plan():
+    class _Down(LocalAPCatalog):
+        async def save(self, ap):
+            raise RuntimeError("moma is down")
+
+    catalog = _Down(ASSETS)
+    result = await _chain(catalog)
+
+    assert result.ap.root.properties["name"] == "Text to SQL → Execute SQL"
+    assert await catalog.find(str(result.ap.root.id)) is None

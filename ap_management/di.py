@@ -144,6 +144,7 @@ def get_planner(
         value_suggester=value_suggester,
         dataset_catalog=dataset_catalog,
         magic_operator_builder=magic_operator_builder,
+        save_generated_aps=getenv("SAVE_GENERATED_APS_IN_MOMA", "false").lower() == "true",
     )
 
 

@@ -1,4 +1,4 @@
-from typing import Any, List, Protocol, Self
+from typing import Any, List, Optional, Protocol, Self
 
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from pydantic import BaseModel
@@ -64,4 +64,12 @@ class APCatalog(Protocol):
 
     async def get(self, id: str) -> AnalyticalPattern:
         """ Retrieve an Analytical Pattern by its ID. """
+        ...
+
+    async def find(self, id: str) -> Optional[AnalyticalPattern]:
+        """ The Analytical Pattern with this ID, or None if the catalog has none. """
+        ...
+
+    async def save(self, ap: AnalyticalPattern) -> None:
+        """ Store a new Analytical Pattern in the catalog. """
         ...

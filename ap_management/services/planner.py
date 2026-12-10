@@ -1,5 +1,7 @@
 import asyncio
+from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import UUID, uuid5
 
 import structlog
 from moma_management.domain.analytical_pattern import AnalyticalPattern
@@ -50,6 +52,10 @@ from .value_suggester import SuggestedParameter, ValueSuggester
 
 logger = structlog.get_logger(__name__)
 
+# Namespace of the fixed ids of saved compositions (UUIDv5). Never change it: the same
+# chain of APs would get a new id, and be saved again.
+COMPOSITION_NAMESPACE = UUID("6f3c1e52-8a0d-4c7b-9e41-2b5d7a9c0e13")
+
 
 class DatasetRef(BaseModel):
     """A dataset the plan was built against, trimmed for the API response.
@@ -97,7 +103,10 @@ class Planner:
         value_suggester: ValueSuggester,
         dataset_catalog: DatasetCatalog,
         magic_operator_builder: MagicOperatorBuilder,
+        *,
+        save_generated_aps: bool = False,
     ):
+        self.save_generated_aps = save_generated_aps
         self.matchmaker = matchmaker
         self.composer = composer
         self.ap_catalog = ap_catalog
@@ -125,6 +134,8 @@ class Planner:
         # instructions they generate are collected to hand back as parameters.
         magic_instructions: Dict[str, str] = {}
         ap: Optional[AnalyticalPattern] = None
+        # The catalogued APs of the steps, as fetched: the composer edits the first one.
+        parts: List[AnalyticalPattern] = []
 
         for step in steps:
             if step.analytical_pattern_id == MAGIC_STEP_SENTINEL:
@@ -143,6 +154,7 @@ class Planner:
                     logger.error("Failed to fetch AP",
                                  ap_id=step.analytical_pattern_id, error=str(e))
                     raise ApFetchError(step.analytical_pattern_id, e) from e
+                parts.append(next_ap.model_copy(deep=True))
 
             if ap is None:
                 ap = next_ap
@@ -155,6 +167,11 @@ class Planner:
                 logger.error("AP composition failed", error=str(e))
                 raise PlannerCompositionError(
                     f"Failed to compose APs: {e}") from e
+
+        # A new composition of catalogued APs goes to moma, so that its runs are recorded
+        # under an AP moma knows. Magic steps are written for one question: not saved.
+        if self.save_generated_aps and len(steps) > 1 and len(parts) == len(steps):
+            ap = await self._saved_composition(ap, parts)
 
         # An AP whose operators cannot touch the caller's data would only fail later,
         # in the executor, where the reason is much harder to see.
@@ -184,6 +201,30 @@ class Planner:
                 instantiation_parameters=parameters,
             ),
         )
+
+    async def _saved_composition(
+        self, ap: AnalyticalPattern, parts: List[AnalyticalPattern]
+    ) -> AnalyticalPattern:
+        """The composition as moma holds it: the stored one if moma has its fixed id,
+        else this one under that id, saved.
+
+        Best effort: when moma fails, the plan goes on with the composition under its
+        fixed id, and only its runs go unrecorded.
+        """
+        composition = _as_composition(ap, parts)
+        ap_id = str(composition.root.id)
+        try:
+            stored = await self.ap_catalog.find(ap_id)
+            if stored is not None:
+                logger.info("Reusing a saved composition", ap_id=ap_id)
+                return stored
+            # shortcut: two plans of the same new chain at once both save it, and moma
+            # merges them: two different mappings would end up in one AP. Rare on a demo.
+            await self.ap_catalog.save(composition)
+            logger.info("Saved the composition in MoMa", ap_id=ap_id)
+        except Exception as e:
+            logger.warning("Composition not saved in MoMa", ap_id=ap_id, error=str(e))
+        return composition
 
     async def _resolve_steps(
         self, task: str, datasets: List[DatasetSummary], allow_magic_operator: bool
@@ -364,6 +405,58 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset]) -> AnalyticalPatt
             graph["edges"].append(
                 {"from": str(node.id), "to": str(operator.id), "labels": ["input"]})
 
+    return AnalyticalPattern.model_validate(graph)
+
+
+def _composition_id(parts: List[AnalyticalPattern]) -> UUID:
+    """The same id for every composition of the same APs in the same order.
+
+    Each step's operator names and versions are part of it: once an operator gets a new
+    version, a plan saves a new composition rather than reusing one built on the old.
+    shortcut: an AP changed without any version change keeps its compositions; delete
+    them in moma to have them rebuilt.
+    """
+    key = " | ".join(
+        f"{p.root.id}@" + ",".join(
+            f"{op.properties.get('name', '')}:{op.properties.get('version', '')}"
+            for op in iter_operators(p))
+        for p in parts
+    )
+    return uuid5(COMPOSITION_NAMESPACE, key)
+
+
+def _as_composition(ap: AnalyticalPattern, parts: List[AnalyticalPattern]) -> AnalyticalPattern:
+    """The composed AP as a catalogue AP of its own: fixed root id, a name and description
+    built from its steps, and new ids for its operators and the ResultType nodes between
+    them. moma refuses an AP whose operators already belong to another one, and the
+    composer keeps the catalogued APs' operator ids.
+    """
+    ap_id = _composition_id(parts)
+    graph = ap.model_dump(mode="json", by_alias=True)
+    old_root = str(ap.root.id)
+    new_ids = {old_root: str(ap_id)}
+    for node in graph["nodes"]:
+        labels = node["labels"]
+        if "Operator" in labels or ("ResultType" in labels and "Data" not in labels):
+            new_ids[node["id"]] = str(uuid5(ap_id, node["id"]))
+    for node in graph["nodes"]:
+        node["id"] = new_ids.get(node["id"], node["id"])
+    for edge in graph.get("edges") or []:
+        edge["from"] = new_ids.get(edge["from"], edge["from"])
+        edge["to"] = new_ids.get(edge["to"], edge["to"])
+
+    steps = [p.root.properties for p in parts]
+    # Some catalogued descriptions are stored wrapped in quotes.
+    descriptions = [str(s.get("description", "")).strip('"') for s in steps]
+    root = next(n for n in graph["nodes"] if n["id"] == str(ap_id))
+    root["properties"].update({k: v for k, v in {
+        "name": " → ".join(str(s.get("name", "")) for s in steps),
+        "description": " Then ".join(
+            f"{s.get('name', '')}: {d}" for s, d in zip(steps, descriptions)),
+        "process": steps[0].get("process"),
+        "publishedDate": date.today().isoformat(),
+        "composedFrom": [str(p.root.id) for p in parts],
+    }.items() if v is not None})
     return AnalyticalPattern.model_validate(graph)
 
 

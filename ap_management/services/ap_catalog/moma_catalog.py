@@ -1,12 +1,16 @@
 import json
 import logging
-from typing import List
+from typing import List, Optional
 
+from kiota_abstractions.api_error import APIError
 from kiota_abstractions.base_request_configuration import RequestConfiguration
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 
 from ap_management.generated.moma_management.api.v1.aps.empty_path_segment_request_builder import (
     EmptyPathSegmentRequestBuilder,
+)
+from ap_management.generated.moma_management.models.analytical_pattern_input import (
+    AnalyticalPatternInput,
 )
 from ap_management.generated.moma_management.moma_management_client import (
     MomaManagementClient,
@@ -73,3 +77,17 @@ class MomaCatalog(APCatalog):
             "edges": [edge.additional_data for edge in (raw.edges or [])],
         }
         return AnalyticalPattern.model_validate(data)
+
+    async def find(self, id: str) -> Optional[AnalyticalPattern]:
+        try:
+            return await self.get(id)
+        except APIError as e:
+            if e.response_status_code == 404:
+                return None
+            raise
+
+    async def save(self, ap: AnalyticalPattern) -> None:
+        """POST /aps. moma refuses an AP whose operators already belong to another one."""
+        body = AnalyticalPatternInput()
+        body.additional_data = ap.model_dump(by_alias=True, mode="json")
+        await self.moma_svc.api.v1.aps.empty_path_segment.post(body=body)
