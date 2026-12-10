@@ -1,0 +1,57 @@
+{
+  "$schema": "https://raw.githubusercontent.com/datagems-eosc/moma-management/refs/tags/v2.19.0/moma_management/domain/schema/moma.schema.json",
+  "nodes": [
+    {
+      "id": "0b100000-0000-4000-8000-000000000001",
+      "labels": [
+        "Analytical_Pattern"
+      ],
+      "properties": {
+        "name": "Text to SQL",
+        "description": "Translates a natural-language question into a SQL query over a relational database's schema.",
+        "process": "query",
+        "publishedDate": "2026-12-10"
+      }
+    },
+    {
+      "id": "0b100000-0000-4000-8000-000000000002",
+      "labels": [
+        "Text_To_SQL_Operator",
+        "Operator"
+      ],
+      "properties": {
+        "name": "Text to SQL",
+        "description": "Translates a question into a SQL query over the database's schema.",
+        "step": 1,
+        "inputs": [
+          {
+            "name": "question",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "db",
+            "type": "RelationalDatabase",
+            "required": true
+          }
+        ],
+        "outputs": [
+          {
+            "name": "sql_query",
+            "type": "string",
+            "required": true
+          }
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "0b100000-0000-4000-8000-000000000001",
+      "to": "0b100000-0000-4000-8000-000000000002",
+      "labels": [
+        "consist_of"
+      ]
+    }
+  ]
+}

@@ -19,6 +19,18 @@ _LAST_KEY_RE = re.compile(r"\['([^']+)'\]\s*$")
 WIRING_KEY = "wiring"
 WIRING_PARAMETER = "parameter"
 
+# moma's operator schema types an input with "a JSON Schema primitive type or a Data
+# subtype label". The second kind is a data input: it takes a dataset node, which the
+# planner wires to the operator with an `input` edge (Planner._bind_data), and the AP
+# Executor passes whole. No upstream output or suggested value can fill it.
+JSON_SCHEMA_TYPES = frozenset(
+    {"string", "number", "integer", "boolean", "object", "array", "null"})
+
+
+def is_data_type(type_: str | None) -> bool:
+    """True for a Data subtype label such as "RelationalDatabase"."""
+    return bool(type_) and type_ not in JSON_SCHEMA_TYPES
+
 
 def _is_operator(node: Node) -> bool:
     return any(label.lower() == "operator" for label in node.labels)
@@ -40,11 +52,11 @@ def operator_labels(node: Node) -> List[str]:
 def dataflow_inputs(operator: Node) -> List[dict]:
     """
     Return the operator's inputs that expect a value wired from an upstream operator,
-    i.e. everything not marked as an instantiation-time parameter.
+    i.e. everything but instantiation-time parameters and data inputs.
     """
     return [
         i for i in operator.properties.get("inputs", [])
-        if i.get(WIRING_KEY) != WIRING_PARAMETER
+        if i.get(WIRING_KEY) != WIRING_PARAMETER and not is_data_type(i.get("type"))
     ]
 
 

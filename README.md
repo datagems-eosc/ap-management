@@ -40,8 +40,10 @@ curl -X POST http://localhost:5000/api/v1/aps/plan \
 | `allow_magic_operator` | `false` | Allow uncovered steps to be filled by a generic LLM operator instead of failing with `404`. |
 | `verbose` | `false` | Also return `verbose_plan` (see below). |
 
-The response is the plan, `{ap, state}`, which the DMM executes as is. `state` holds
-the value of every operator input that is not wired from an upstream operator:
+The response is the plan, `{ap, state}`, which the DMM executes as is. An operator input
+typed with a Data label (e.g. `db: RelationalDatabase`) is wired to the matching node of
+the requested datasets, which the plan's `ap` then contains. `state` holds the value of
+every other operator input that is not wired from an upstream operator:
 `{operator_id: {"inputs": {name: value}}}`. The AP Executor's `ApInstance.state` has no
 `inputs` level: use `{op: s["inputs"] for op, s in state.items()}`.
 

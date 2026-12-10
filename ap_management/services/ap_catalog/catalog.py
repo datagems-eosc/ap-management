@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from ap_management.internal.graph_utils import (
     find_entry_operator,
     find_terminal_operator,
+    is_data_type,
 )
 
 
@@ -45,8 +46,11 @@ class APSummary(BaseModel):
             id=str(root.id),
             name=root.properties["name"],
             description=root.properties["description"],
-            entry_inputs=OperatorPort.from_properties(
-                entry_op.properties.get("inputs", [])),
+            # Data inputs are bound to the caller's dataset, not to the previous step:
+            # the matchmaker sees them as compatible_dataset_ids instead.
+            entry_inputs=OperatorPort.from_properties([
+                i for i in entry_op.properties.get("inputs", [])
+                if not is_data_type(i.get("type"))]),
             terminal_outputs=OperatorPort.from_properties(
                 terminal_op.properties.get("outputs", [])),
         )

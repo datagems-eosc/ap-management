@@ -53,7 +53,7 @@ def test_wired_input_names_reads_composed_mapping_edges():
     assert wired <= declared
 
 
-def test_dataflow_inputs_excludes_parameter_inputs():
+def test_dataflow_inputs_excludes_parameter_and_data_inputs():
     ap = AnalyticalPattern.model_validate({
         "nodes": [
             {
@@ -69,6 +69,7 @@ def test_dataflow_inputs_excludes_parameter_inputs():
                     "inputs": [
                         {"name": "cfg", "type": "string",
                          WIRING_KEY: WIRING_PARAMETER},
+                        {"name": "db", "type": "RelationalDatabase"},
                         {"name": "payload", "type": "string"},
                     ],
                     "outputs": [{"name": "out", "type": "string"}],

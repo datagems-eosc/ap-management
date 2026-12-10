@@ -3,6 +3,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
 from moma_management.domain.analytical_pattern import AnalyticalPattern
+from moma_management.domain.dataset import Dataset
+from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 from moma_management.domain.generated.nodes.node_schema import Node
 from pydantic import BaseModel, Field
 
@@ -12,6 +14,7 @@ from ap_management.internal.dataset_compat import (
 )
 from ap_management.internal.graph_utils import (
     find_terminal_operator,
+    is_data_type,
     iter_operators,
     wired_input_names,
 )
@@ -34,6 +37,7 @@ from .composer.exceptions import (
 from .matchmaker import MAGIC_STEP_SENTINEL, Matchmaker, TaskResolution
 from .planner_exceptions import (
     ApFetchError,
+    DatasetBindingError,
     DatasetFetchError,
     DatasetNotFoundError,
     MagicOperatorError,
@@ -50,8 +54,8 @@ logger = structlog.get_logger(__name__)
 class DatasetRef(BaseModel):
     """A dataset the plan was built against, trimmed for the API response.
 
-    Deliberately narrower than `DatasetSummary`: the plan response must not carry the
-    summary's `access_urls` (which can hold DB connection strings) or table schemas.
+    Deliberately narrower than `DatasetSummary`: the plan response does not need the
+    summary's `access_urls` or table schemas.
     """
 
     id: str
@@ -112,7 +116,9 @@ class Planner:
         logger.info("Planning AP composition", task=task,
                     dataset_count=len(dataset_ids))
 
-        datasets = await self._fetch_datasets(dataset_ids)
+        dataset_graphs = await self._fetch_datasets(dataset_ids)
+        datasets = [DatasetSummary.from_dataset(d) for d in dataset_graphs]
+        logger.info("Fetched datasets", kinds=[k for d in datasets for k in d.kinds])
         steps, reasoning = await self._resolve_steps(task, datasets, allow_magic_operator)
 
         # Left-fold the steps into one AP. Magic steps are built on the fly; the
@@ -157,6 +163,7 @@ class Planner:
                 describe_requirements(
                     ap), [k for d in datasets for k in d.kinds]
             )
+        ap = _bind_data(ap, dataset_graphs)
 
         parameters = self._suggest_parameters(
             task, ap, datasets, magic_instructions)
@@ -215,8 +222,8 @@ class Planner:
                     reasoning=ap_list.reasoning)
         return [TaskResolution(role=task, analytical_pattern_id=MAGIC_STEP_SENTINEL)], ap_list.reasoning
 
-    async def _fetch_datasets(self, dataset_ids: List[str]) -> List[DatasetSummary]:
-        """Fetch every requested dataset concurrently and project it for the LLM."""
+    async def _fetch_datasets(self, dataset_ids: List[str]) -> List[Dataset]:
+        """Fetch every requested dataset concurrently."""
         if not dataset_ids:
             return []
 
@@ -225,7 +232,7 @@ class Planner:
             return_exceptions=True,
         )
 
-        summaries: List[DatasetSummary] = []
+        graphs: List[Dataset] = []
         for dataset_id, result in zip(dataset_ids, results):
             if isinstance(result, ValueError):
                 # The catalogs raise ValueError for "no such id", which is the caller's
@@ -236,11 +243,8 @@ class Planner:
                 logger.error("Failed to fetch dataset",
                              dataset_id=dataset_id, error=str(result))
                 raise DatasetFetchError(dataset_id, result) from result
-            summaries.append(DatasetSummary.from_dataset(result))
-
-        logger.info("Fetched datasets", kinds=[
-                    k for s in summaries for k in s.kinds])
-        return summaries
+            graphs.append(result)
+        return graphs
 
     async def _build_magic_ap(
         self,
@@ -303,13 +307,64 @@ def _unsatisfied_inputs(ap: AnalyticalPattern, operator: Node) -> List[OperatorP
 
     Inputs already fed by an `input` edge are excluded: the executor resolves those from
     the upstream operator at run time, and that value overrides anything suggested here.
+    So are data inputs, which `_bind_data` wires to a dataset node.
     """
     wired = wired_input_names(ap, str(operator.id))
     return [
         port for port in OperatorPort.from_properties(
             operator.properties.get("inputs", []))
-        if port.name not in wired
+        if port.name not in wired and not is_data_type(port.type)
     ]
+
+
+def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset]) -> AnalyticalPattern:
+    """Wire each data input to the node of its type in the requested datasets.
+
+    The node is added to the AP with the tables it contains (`Table -containedIn->` it),
+    plus an `input` edge without a mapping from it to the operator: the AP Executor
+    passes the whole node to the input of that type. New nodes go at the end, so node
+    positions that mappings point at (`to['inputs']['nodes'][3]...`) stay valid.
+
+    Raises:
+        DatasetBindingError: when a required data input matches no node, or when an
+            input matches several (the caller would have to say which one).
+    """
+    graph = ap.model_dump(mode="json", by_alias=True)
+    present = {n["id"] for n in graph["nodes"]}
+
+    def add(node: Node) -> None:
+        if str(node.id) not in present:
+            present.add(str(node.id))
+            graph["nodes"].append(node.model_dump(mode="json", by_alias=True))
+
+    for operator in iter_operators(ap):
+        for port in operator.properties.get("inputs", []):
+            if not is_data_type(port.get("type")):
+                continue
+            fits = [(ds, node) for ds in datasets for node in ds.nodes
+                    if port["type"] in node.labels]
+            if len(fits) != 1:
+                if not fits and not port.get("required", True):
+                    continue
+                # shortcut: two datasets of the same type would need the request to say
+                # which input gets which; no AP needs that yet.
+                raise DatasetBindingError(
+                    operator.properties.get("name", str(operator.id)),
+                    port["name"], port["type"], len(fits))
+
+            dataset, node = fits[0]
+            if str(node.id) not in present:
+                add(node)
+                by_id = {str(n.id): n for n in dataset.nodes}
+                for edge in dataset.edges or []:
+                    if (EdgeLabel.contained_in in edge.labels and str(edge.to) == str(node.id)
+                            and str(edge.from_) in by_id):
+                        add(by_id[str(edge.from_)])
+                        graph["edges"].append(edge.model_dump(mode="json", by_alias=True))
+            graph["edges"].append(
+                {"from": str(node.id), "to": str(operator.id), "labels": ["input"]})
+
+    return AnalyticalPattern.model_validate(graph)
 
 
 def _terminal_outputs(ap: AnalyticalPattern) -> List[OperatorPort]:

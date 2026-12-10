@@ -58,5 +58,18 @@ class NoCompatibleDatasetError(PlannerError):
         )
 
 
+class DatasetBindingError(PlannerError):
+    """An operator's data input does not match exactly one node of the given datasets."""
+
+    def __init__(self, operator: str, input_name: str, type_: str, found: int):
+        self.operator = operator
+        self.input_name = input_name
+        super().__init__(
+            f"{operator} needs one {type_} dataset for its input '{input_name}', "
+            f"the requested datasets have {found}."
+            + (" Pass its id in dataset_ids." if found == 0 else " Request only one.")
+        )
+
+
 class MagicOperatorError(PlannerError):
     """Building a magic operator AP failed."""

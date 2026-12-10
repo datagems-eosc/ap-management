@@ -59,10 +59,20 @@ async def test_search_aps_omits_the_field_without_datasets():
     assert len(annotated[0].compatible_dataset_ids) == 1
 
 
+@pytest.mark.asyncio
+async def test_search_aps_leaves_data_inputs_out_of_entry_inputs():
+    """A `db` input is bound to the dataset, not to a previous step."""
+    catalog = _StubCatalog("09_ap_text_to_sql_db.json")
+
+    [summary] = await _run_search(catalog, datasets=[])
+
+    assert [i.name for i in summary.entry_inputs] == ["question"]
+
+
 class _StubCatalog:
-    def __init__(self):
-        self._aps = [AnalyticalPattern.model_validate_json(
-            (ASSETS / "01_ap_nl_to_sql.json").read_text())]
+    def __init__(self, *files: str):
+        self._aps = [AnalyticalPattern.model_validate_json((ASSETS / f).read_text())
+                     for f in files or ["01_ap_nl_to_sql.json"]]
 
     async def search(self, task: str):
         return self._aps

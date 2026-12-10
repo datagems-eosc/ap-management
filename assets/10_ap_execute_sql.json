@@ -1,0 +1,64 @@
+{
+  "$schema": "https://raw.githubusercontent.com/datagems-eosc/moma-management/refs/tags/v2.19.0/moma_management/domain/schema/moma.schema.json",
+  "nodes": [
+    {
+      "id": "0b200000-0000-4000-8000-000000000001",
+      "labels": [
+        "Analytical_Pattern"
+      ],
+      "properties": {
+        "name": "Execute SQL",
+        "description": "Runs a SQL query on a relational database and returns its first rows.",
+        "process": "query",
+        "publishedDate": "2026-12-10"
+      }
+    },
+    {
+      "id": "0b200000-0000-4000-8000-000000000002",
+      "labels": [
+        "Execute_SQL_Operator",
+        "Operator"
+      ],
+      "properties": {
+        "name": "Execute SQL",
+        "description": "Runs a read-only SQL query and returns its first rows.",
+        "step": 1,
+        "inputs": [
+          {
+            "name": "sql_query",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "db",
+            "type": "RelationalDatabase",
+            "required": true
+          },
+          {
+            "name": "max_rows",
+            "type": "integer",
+            "required": false,
+            "default": 100,
+            "wiring": "parameter"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "result",
+            "type": "object",
+            "required": true
+          }
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "0b200000-0000-4000-8000-000000000001",
+      "to": "0b200000-0000-4000-8000-000000000002",
+      "labels": [
+        "consist_of"
+      ]
+    }
+  ]
+}

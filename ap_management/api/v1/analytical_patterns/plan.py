@@ -15,6 +15,7 @@ from ap_management.services.planner_exceptions import (
     MagicOperatorError,
     MatchmakerError,
     NoApFoundError,
+    DatasetBindingError,
     NoCompatibleDatasetError,
     PlannerCompositionError,
 )
@@ -71,7 +72,7 @@ async def plan_ap(
     except (MatchmakerError, ApFetchError, DatasetFetchError, MagicOperatorError) as e:
         logger.error("Upstream failure during planning: %s", e)
         raise HTTPException(status_code=502, detail=str(e))
-    except (PlannerCompositionError, NoCompatibleDatasetError) as e:
+    except (PlannerCompositionError, NoCompatibleDatasetError, DatasetBindingError) as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logger.error("Unexpected error during planning: %s", e)

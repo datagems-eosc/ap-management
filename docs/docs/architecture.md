@@ -59,11 +59,12 @@ The Analytical Pattern Management service is a RESTful API that **plans** an Ana
 
 ### Datasets constrain operator choice
 
-A dataset's type determines which operators can apply to it: a SQL operator needs a
-`RelationalDatabase`/`Table`/`CsvSet`, a PDF operator needs a `PdfSet`. That rule lives in
-`internal/dataset_compat.py` as a small declarative table keyed by operator label
-fragment; an operator matching no entry is dataset-agnostic, so a newly added operator is
-never silently dropped.
+A dataset's type determines which operators can apply to it. An operator that declares a
+**data input**, an input typed with a Data label such as `RelationalDatabase` rather than
+a JSON type, needs a dataset holding that kind of node. Otherwise the rule is a guess from
+its labels, in `internal/dataset_compat.py`: a SQL operator needs a
+`RelationalDatabase`/`Table`/`CsvSet`, a PDF operator needs a `PdfSet`. An operator
+matching neither is dataset-agnostic, so a newly added operator is never silently dropped.
 
 Compatibility is used twice:
 
@@ -75,8 +76,16 @@ Compatibility is used twice:
   AP is compatible with none of them, the plan fails with `422` rather than returning an
   AP that cannot run.
 
-The datasets themselves never enter the AP graph — the planned AP holds no dataset nodes,
-it is only guaranteed to be compatible with them.
+### Data inputs
+
+After composition, the planner wires every data input to the node of its type in the
+requested datasets (`Planner._bind_data`). It appends that node to the AP, with the
+`Table` nodes `containedIn` it, and adds an `input` edge **without a mapping** from the
+node to the operator. The AP Executor passes the whole node to the input of that type;
+the operator holds its own read-only credentials and reads the database `name` and
+`schema` from the node. A data input gets no value in `state`.
+
+A required data input that matches no node, or several, fails the plan with `422`.
 
 ### The magic operator
 

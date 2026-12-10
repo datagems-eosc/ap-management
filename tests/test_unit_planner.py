@@ -7,6 +7,7 @@ APs a live LLM happens to pick.
 from pathlib import Path
 
 import pytest
+from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 
 from ap_management.internal.graph_utils import iter_operators
 from ap_management.services.ap_catalog.local_catalog import LocalAPCatalog
@@ -24,6 +25,7 @@ from ap_management.services.matchmaker.matchmaker import (
 )
 from ap_management.services.planner import Planner
 from ap_management.services.planner_exceptions import (
+    DatasetBindingError,
     DatasetNotFoundError,
     NoApFoundError,
     NoCompatibleDatasetError,
@@ -194,3 +196,65 @@ async def test_compatible_dataset_is_reported():
 async def test_unknown_dataset_is_rejected():
     with pytest.raises(DatasetNotFoundError):
         await _planner(_step(NL_TO_SQL_AP)).plan("list users", ["nope"])
+
+
+# --- data inputs: the dataset node is wired into the plan -----------------------------
+
+TEXT_TO_SQL_AP = "0b100000-0000-4000-8000-000000000001"
+EXECUTE_SQL_AP = "0b200000-0000-4000-8000-000000000001"
+DB_NODE = "d1000000-0000-4000-8000-000000000002"
+TABLES = {"d1000000-0000-4000-8000-000000000003", "d1000000-0000-4000-8000-000000000007"}
+
+
+def _operator(ap, name):
+    return next(op for op in iter_operators(ap) if op.properties["name"] == name)
+
+
+def _inputs_from(ap, node_id):
+    """The operators an unmapped `input` edge from node_id feeds."""
+    return [str(e.to) for e in ap.edges
+            if str(e.from_) == node_id and EdgeLabel.input in e.labels
+            and not (e.properties and e.properties.mapping)]
+
+
+@pytest.mark.asyncio
+async def test_data_input_gets_the_dataset_node_and_its_tables():
+    before = await LocalAPCatalog(ASSETS).get(TEXT_TO_SQL_AP)
+
+    result = await _planner(_step(TEXT_TO_SQL_AP)).plan("count students", [RELATIONAL_DATASET])
+
+    ap = result.ap
+    # Appended after the AP's own nodes, so index mappings into `nodes` stay valid.
+    assert [str(n.id) for n in ap.nodes[:len(before.nodes)]] == [str(n.id) for n in before.nodes]
+    assert {str(n.id) for n in ap.nodes[len(before.nodes):]} == {DB_NODE} | TABLES
+    assert {str(e.from_) for e in ap.edges if EdgeLabel.contained_in in e.labels
+            and str(e.to) == DB_NODE} == TABLES
+    assert _inputs_from(ap, DB_NODE) == [str(_operator(ap, "Text to SQL").id)]
+    # The node is the value: nothing is suggested for `db`.
+    assert result.model_dump(mode="json")["state"] == {
+        str(_operator(ap, "Text to SQL").id): {"inputs": {"question": None}}}
+
+
+@pytest.mark.asyncio
+async def test_a_chain_shares_one_dataset_node():
+    result = await _planner(_step(TEXT_TO_SQL_AP), _step(EXECUTE_SQL_AP)).plan(
+        "count students", [RELATIONAL_DATASET])
+
+    ap = result.ap
+    assert [str(n.id) for n in ap.nodes].count(DB_NODE) == 1
+    assert sorted(_inputs_from(ap, DB_NODE)) == sorted(
+        str(_operator(ap, name).id) for name in ("Text to SQL", "Execute SQL"))
+    execute = result.model_dump(mode="json")["state"][str(_operator(ap, "Execute SQL").id)]
+    assert execute == {"inputs": {"max_rows": 100}}
+
+
+@pytest.mark.asyncio
+async def test_a_data_input_without_its_dataset_is_rejected():
+    with pytest.raises(DatasetBindingError, match="needs one RelationalDatabase dataset"):
+        await _planner(_step(TEXT_TO_SQL_AP)).plan("count students")
+
+
+@pytest.mark.asyncio
+async def test_a_typed_data_input_needs_that_kind_of_dataset():
+    with pytest.raises(NoCompatibleDatasetError, match="Text to SQL requires RelationalDatabase"):
+        await _planner(_step(TEXT_TO_SQL_AP)).plan("count students", [PDF_DATASET])

@@ -165,8 +165,8 @@ class Matchmaker:
 
 def _user_prompt(task: str, datasets: List[DatasetSummary]) -> str:
     """Datasets go in the user message, not the instructions, so the system prompt stays
-    static and cacheable. Their access_urls (connection strings, with credentials) stay
-    out: choosing APs never needs them, and the reasoning is returned to the caller."""
+    static and cacheable. Their access_urls stay out: choosing APs never needs them, and
+    the reasoning is returned to the caller."""
     if not datasets:
         return task
     return (

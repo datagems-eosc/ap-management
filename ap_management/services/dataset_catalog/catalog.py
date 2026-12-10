@@ -42,8 +42,7 @@ class DatasetSummary(BaseModel):
     kinds: List[str] = []
     keywords: List[str] = []
     encoding_formats: List[str] = []
-    # Where the data actually lives, when the graph says so: a connection string for a
-    # RelationalDatabase, a contentUrl for a file-backed distribution.
+    # Where the data lives, when the graph says so: the contentUrl of a distribution.
     access_urls: List[str] = []
     # Empty for unstructured datasets (PDF/text/image/video sets).
     tables: List[TableSummary] = []
@@ -70,8 +69,7 @@ class DatasetSummary(BaseModel):
                 if node.properties
             ),
             access_urls=_distinct(
-                (node.properties or {}).get("connectionString")
-                or (node.properties or {}).get("contentUrl")
+                (node.properties or {}).get("contentUrl")
                 for node in ds.nodes
                 if ROOT_LABEL not in node.labels
             ),

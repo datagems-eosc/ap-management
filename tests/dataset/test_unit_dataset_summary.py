@@ -30,7 +30,8 @@ async def test_relational_dataset_summary(catalog: LocalDatasetCatalog):
     assert summary.id == RELATIONAL_ID
     assert summary.name == "University Enrolment Database"
     assert {"RelationalDatabase", "Table"} <= set(summary.kinds)
-    assert "postgresql://reader@db.example.org:5432/enrolment" in summary.access_urls
+    # connectionString is deprecated in moma and never holds a real connection.
+    assert "postgresql://reader@db.example.org:5432/enrolment" not in summary.access_urls
 
     tables = {t.name: t for t in summary.tables}
     assert set(tables) == {"students", "courses"}

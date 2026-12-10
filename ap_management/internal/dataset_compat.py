@@ -12,7 +12,11 @@ from typing import Dict, FrozenSet, Iterable, List
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.generated.nodes.node_schema import Node
 
-from ap_management.internal.graph_utils import iter_operators, operator_labels
+from ap_management.internal.graph_utils import (
+    is_data_type,
+    iter_operators,
+    operator_labels,
+)
 from ap_management.services.dataset_catalog.catalog import DatasetSummary
 
 TABULAR_KINDS = frozenset({"RelationalDatabase", "Table", "CsvSet", "CSV"})
@@ -35,10 +39,22 @@ OPERATOR_KIND_REQUIREMENTS: Dict[str, FrozenSet[str]] = {
 }
 
 
+def data_input_types(operator: Node) -> FrozenSet[str]:
+    """The types of the operator's required data inputs, e.g. {"RelationalDatabase"}.
+
+    An operator that declares them says exactly what it needs, so they replace the
+    label guess below.
+    """
+    return frozenset(
+        i["type"] for i in operator.properties.get("inputs", [])
+        if is_data_type(i.get("type")) and i.get("required", True)
+    )
+
+
 def required_kinds(operator: Node) -> FrozenSet[str]:
     """
-    Return the dataset kinds an operator needs at least one of, or an empty set when the
-    operator is dataset-agnostic.
+    Return the dataset kinds an operator needs at least one of, guessed from its labels,
+    or an empty set when the operator is dataset-agnostic.
     """
     labels = " ".join(operator_labels(operator)).lower()
     required: set[str] = set()
@@ -50,6 +66,9 @@ def required_kinds(operator: Node) -> FrozenSet[str]:
 
 def is_operator_compatible(operator: Node, dataset: DatasetSummary) -> bool:
     """True when the operator can run against the dataset (or is dataset-agnostic)."""
+    typed = data_input_types(operator)
+    if typed:
+        return typed <= set(dataset.kinds)
     required = required_kinds(operator)
     return not required or bool(required & set(dataset.kinds))
 
@@ -75,8 +94,11 @@ def describe_requirements(ap: AnalyticalPattern) -> str:
     """A human-readable summary of what an AP's operators need, for error messages."""
     parts = []
     for op in iter_operators(ap):
+        name = (op.properties or {}).get("name", str(op.id))
+        typed = data_input_types(op)
         required = required_kinds(op)
-        if required:
-            name = (op.properties or {}).get("name", str(op.id))
+        if typed:
+            parts.append(f"{name} requires {' and '.join(sorted(typed))}")
+        elif required:
             parts.append(f"{name} requires one of {sorted(required)}")
     return "; ".join(parts) or "no dataset requirements"
