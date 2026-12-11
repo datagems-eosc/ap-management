@@ -41,6 +41,15 @@ class PlanPayload(BaseModel):
             "'magic' operator, instead of failing with 404. Off by default."
         ),
     )
+    allow_web_search: bool = Field(
+        default=False,
+        description=(
+            "Allow steps that search the public web (the Web Search operator), only for "
+            "information no selected dataset holds. The search text leaves the system, "
+            "including values from the previous step's result. "
+            "Off by default."
+        ),
+    )
     verbose: bool = Field(
         default=False,
         description=(
@@ -61,6 +70,7 @@ async def plan_ap(
             body.task,
             body.dataset_ids,
             allow_magic_operator=body.allow_magic_operator,
+            allow_web_search=body.allow_web_search,
         )
         return JSONResponse(content=result.model_dump(
             mode="json", by_alias=True,

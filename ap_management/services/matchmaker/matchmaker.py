@@ -6,6 +6,7 @@ from typing import List
 from pydantic import BaseModel, Field
 
 from ap_management.internal.dataset_compat import compatible_dataset_ids
+from ap_management.internal.graph_utils import iter_operators
 from ap_management.internal.llm import LLM
 from ap_management.services.dataset_catalog.catalog import DatasetSummary
 
@@ -16,6 +17,10 @@ logger = getLogger(__name__)
 # The id the matchmaker returns for a step no catalogued AP covers. The planner turns it
 # into a magic operator; it is only ever offered to the LLM when magic is allowed.
 MAGIC_STEP_SENTINEL = "magic"
+
+# The label of the Web Search operator's node. An AP with such a step sends text out of
+# the system, so search_aps only shows it when the caller allowed web search.
+WEB_SEARCH_LABEL = "Web_Search_Operator"
 
 
 class AnnotatedAPSummary(APSummary):
@@ -72,6 +77,7 @@ class Matchmaker:
         datasets: List[DatasetSummary] | None = None,
         *,
         allow_magic_operator: bool = False,
+        allow_web_search: bool = False,
     ) -> ProblemResolution:
         datasets = datasets or []
         # Every id search_aps has shown the model: the only ids a step may use.
@@ -90,6 +96,8 @@ class Matchmaker:
             searches += 1
             results: List[APSummary] = []
             for ap in await self.catalog.search(query):
+                if not allow_web_search and uses_web_search(ap):
+                    continue
                 try:
                     summary = APSummary.from_ap(ap)
                 except ValueError as e:
@@ -108,7 +116,7 @@ class Matchmaker:
 
         agent = self.llm.create_agent(
             name="Matchmaker",
-            instructions=_system_prompt(bool(datasets), allow_magic_operator),
+            instructions=_system_prompt(bool(datasets), allow_magic_operator, allow_web_search),
             tools=[search_aps],
         )
         session = agent.create_session()
@@ -179,15 +187,23 @@ def _user_prompt(task: str, datasets: List[DatasetSummary]) -> str:
     )
 
 
-def _system_prompt(has_datasets: bool, allow_magic_operator: bool) -> str:
-    """The base decomposition prompt, plus the dataset and magic-operator sections only
-    when the request actually uses them -- so a plain request gets byte-identical
-    instructions to what it got before either feature existed."""
+def uses_web_search(ap) -> bool:
+    """Whether any step of the AP (a catalogued one, or a saved composition) searches the web."""
+    return any(WEB_SEARCH_LABEL in op.labels for op in iter_operators(ap))
+
+
+def _system_prompt(has_datasets: bool, allow_magic_operator: bool,
+                   allow_web_search: bool = False) -> str:
+    """The base decomposition prompt, plus the dataset, magic-operator and web-search
+    sections only when the request actually uses them -- so a plain request gets
+    byte-identical instructions to what it got before any of them existed."""
     prompt = DECOMPOSE_PROMPT
     if has_datasets:
         prompt += DATASETS_PROMPT_SECTION
     if allow_magic_operator:
         prompt += MAGIC_OPERATOR_PROMPT_SECTION
+    if allow_web_search:
+        prompt += WEB_SEARCH_PROMPT_SECTION
     return prompt
 
 
@@ -360,4 +376,20 @@ Rules:
   magic step whose role describes the whole transformation.
 - A gap is filled with a magic step, not reported: with the magic operator available,
   `uncovered` stays empty.
+"""
+
+
+WEB_SEARCH_PROMPT_SECTION = """
+## Web search
+
+For this request the catalogue may also return a **Web Search** AP, which searches the
+public web and returns results with their URLs.
+
+Rules:
+- Data in the system comes first. Use Web Search only for information that none of
+  the given datasets holds: read their tables and columns before deciding.
+- When a dataset holds part of what the task needs, get that part from the dataset
+  first, and search the web only for the rest, using the dataset's result as context.
+- Web Search returns evidence, not an answer: follow it with a step that answers from
+  the results and cites their URLs.
 """

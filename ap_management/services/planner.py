@@ -122,6 +122,7 @@ class Planner:
         dataset_ids: Optional[List[str]] = None,
         *,
         allow_magic_operator: bool = False,
+        allow_web_search: bool = False,
     ) -> PlanResult:
         dataset_ids = dataset_ids or []
         logger.info("Planning AP composition", task=task,
@@ -130,7 +131,8 @@ class Planner:
         dataset_graphs = await self._fetch_datasets(dataset_ids)
         datasets = [DatasetSummary.from_dataset(d) for d in dataset_graphs]
         logger.info("Fetched datasets", kinds=[k for d in datasets for k in d.kinds])
-        steps, reasoning = await self._resolve_steps(task, datasets, allow_magic_operator)
+        steps, reasoning = await self._resolve_steps(
+            task, datasets, allow_magic_operator, allow_web_search)
 
         # Left-fold the steps into one AP. Magic steps are built on the fly; the
         # instructions they generate are collected to hand back as parameters.
@@ -237,7 +239,8 @@ class Planner:
         return composition
 
     async def _resolve_steps(
-        self, task: str, datasets: List[DatasetSummary], allow_magic_operator: bool
+        self, task: str, datasets: List[DatasetSummary], allow_magic_operator: bool,
+        allow_web_search: bool = False,
     ) -> Tuple[List[TaskResolution], str]:
         """Ask the matchmaker for an ordered list of AP steps, and its reasoning.
 
@@ -246,7 +249,8 @@ class Planner:
         """
         try:
             ap_list = await self.matchmaker.resolve(
-                task, datasets, allow_magic_operator=allow_magic_operator
+                task, datasets, allow_magic_operator=allow_magic_operator,
+                allow_web_search=allow_web_search,
             )
         except Exception as e:
             logger.error("Matchmaker failed", error=str(e))

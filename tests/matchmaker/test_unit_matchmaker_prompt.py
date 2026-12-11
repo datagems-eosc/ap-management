@@ -18,6 +18,7 @@ from ap_management.services.dataset_catalog import DatasetSummary, LocalDatasetC
 from ap_management.services.matchmaker.matchmaker import (
     DECOMPOSE_PROMPT,
     MAGIC_STEP_SENTINEL,
+    WEB_SEARCH_LABEL,
     AnnotatedAPSummary,
     Matchmaker,
     _system_prompt,
@@ -39,6 +40,29 @@ def test_sections_appear_only_when_they_apply(has_datasets: bool, allow_magic: b
 
 def test_plain_prompt_is_the_base_prompt():
     assert _system_prompt(False, False) == DECOMPOSE_PROMPT
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_the_web_search_rules_appear_only_when_allowed(allow: bool):
+    prompt = _system_prompt(True, False, allow)
+    assert ("## Web search" in prompt) is allow
+    assert ("Data in the system comes first" in prompt) is allow
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [False, True])
+async def test_web_search_aps_are_shown_only_when_allowed(allow: bool):
+    """Web search sends text out of the system, so the model must not even see the AP --
+    a step may only use an id search_aps returned."""
+    catalog = _StubCatalog("06_ap_two_op_chain.json", "09_ap_text_to_sql_db.json")
+    web = catalog._aps[0]
+    next(n for n in web.nodes if "Operator" in n.labels).labels.append(WEB_SEARCH_LABEL)
+
+    summaries = await _run_search(catalog, datasets=[], allow_web_search=allow)
+
+    shown = [s.id for s in summaries]
+    assert (str(web.root.id) in shown) is allow
+    assert str(catalog._aps[1].root.id) in shown
 
 
 @pytest.mark.asyncio
@@ -94,7 +118,7 @@ class _StubCatalog:
         return self._aps[0]
 
 
-async def _run_search(catalog, datasets):
+async def _run_search(catalog, datasets, **flags):
     """Drive the tool closure the way the agent would, without an LLM."""
     captured = {}
 
@@ -107,7 +131,7 @@ async def _run_search(catalog, datasets):
         pass
 
     try:
-        await Matchmaker(_StubLLM(), catalog).resolve("t", datasets)
+        await Matchmaker(_StubLLM(), catalog).resolve("t", datasets, **flags)
     except Exception:
         pass
     return await captured["tool"]("t")

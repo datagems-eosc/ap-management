@@ -60,7 +60,7 @@ class _StubMatchmaker:
         self.steps = list(steps)
         self.uncovered = list(uncovered)
 
-    async def resolve(self, task, datasets=None, *, allow_magic_operator=False):
+    async def resolve(self, task, datasets=None, *, allow_magic_operator=False, allow_web_search=False):
         return ProblemResolution(
             reasoning="stub", steps=self.steps, uncovered=self.uncovered)
 
