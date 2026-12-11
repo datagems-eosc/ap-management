@@ -10,6 +10,7 @@ from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 from moma_management.domain.generated.nodes.node_schema import Node
 from pydantic import BaseModel, Field
 
+from ap_management.internal.data_types import accepts
 from ap_management.internal.dataset_compat import (
     compatible_dataset_ids,
     describe_requirements,
@@ -359,7 +360,8 @@ def _unsatisfied_inputs(ap: AnalyticalPattern, operator: Node) -> List[OperatorP
 
 
 def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset]) -> AnalyticalPattern:
-    """Wire each data input to the node of its type in the requested datasets.
+    """Wire each data input to the node of its type (or of a subtype, for a parent
+    type such as StructuredData) in the requested datasets.
 
     The node is added to the AP with the tables it contains (`Table -containedIn->` it),
     plus an `input` edge without a mapping from it to the operator: the AP Executor
@@ -383,7 +385,7 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset]) -> AnalyticalPatt
             if not is_data_type(port.get("type")):
                 continue
             fits = [(ds, node) for ds in datasets for node in ds.nodes
-                    if port["type"] in node.labels]
+                    if accepts(port["type"], node.labels)]
             if len(fits) != 1:
                 if not fits and not port.get("required", True):
                     continue

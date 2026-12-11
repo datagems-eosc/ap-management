@@ -79,8 +79,12 @@ Compatibility is used twice:
 ### Data inputs
 
 After composition, the planner wires every data input to the node of its type in the
-requested datasets (`Planner._bind_data`). It appends that node to the AP, with the
-`Table` nodes `containedIn` it, and adds an `input` edge **without a mapping** from the
+requested datasets (`Planner._bind_data`). The type can be a parent type that no node
+carries as a label: `StructuredData` matches a `RelationalDatabase`, `CsvSet`, `JSONSet`
+or `XMLSet` node, `UnstructuredData` a `TextSet`, `PDFSet`, `ImageSet` or `VideoSet` node
+(`internal/data_types.py`, the same rule as the AP Executor's). The compatibility check
+above applies the same rule. The planner appends that node to the AP, with the nodes
+`containedIn` it (`Table`s, or `CSV` files), and adds an `input` edge **without a mapping** from the
 node to the operator. The AP Executor passes the whole node to the input of that type;
 the operator holds its own read-only credentials and reads the database `name` and
 `schema` from the node. A data input gets no value in `state`.

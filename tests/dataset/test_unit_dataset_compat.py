@@ -44,6 +44,19 @@ def test_sql_operator_requires_tabular_data(nl_to_sql, summaries):
     assert not is_operator_compatible(operator, summaries[PDF_ID])
 
 
+@pytest.mark.parametrize("parent, fits", [("StructuredData", True), ("UnstructuredData", False)])
+def test_a_parent_data_type_fits_its_subtypes(summaries, parent, fits):
+    """StructuredData is no node's label, but the RelationalDatabase is one of its subtypes."""
+    text_to_sql = AnalyticalPattern.model_validate_json(
+        (ASSETS / "09_ap_text_to_sql_db.json").read_text())
+    operator = next(iter_operators(text_to_sql)).model_copy(deep=True)
+    for port in operator.properties["inputs"]:
+        if port["type"] == "RelationalDatabase":
+            port["type"] = parent
+
+    assert is_operator_compatible(operator, summaries[RELATIONAL_ID]) is fits
+
+
 def test_unknown_operator_is_dataset_agnostic(summaries):
     """An operator whose label matches no rule stays compatible with everything, so a
     newly added operator is never silently dropped from the catalogue."""

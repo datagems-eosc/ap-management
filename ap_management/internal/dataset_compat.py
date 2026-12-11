@@ -12,6 +12,7 @@ from typing import Dict, FrozenSet, Iterable, List
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.generated.nodes.node_schema import Node
 
+from ap_management.internal.data_types import accepts
 from ap_management.internal.graph_utils import (
     is_data_type,
     iter_operators,
@@ -68,7 +69,8 @@ def is_operator_compatible(operator: Node, dataset: DatasetSummary) -> bool:
     """True when the operator can run against the dataset (or is dataset-agnostic)."""
     typed = data_input_types(operator)
     if typed:
-        return typed <= set(dataset.kinds)
+        # A parent type (StructuredData) is no node's label: any of its subtypes fits.
+        return all(accepts(t, dataset.kinds) for t in typed)
     required = required_kinds(operator)
     return not required or bool(required & set(dataset.kinds))
 

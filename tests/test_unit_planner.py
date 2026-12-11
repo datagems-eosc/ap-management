@@ -23,7 +23,7 @@ from ap_management.services.matchmaker.matchmaker import (
     ProblemResolution,
     TaskResolution,
 )
-from ap_management.services.planner import Planner, _composition_id
+from ap_management.services.planner import Planner, _bind_data, _composition_id
 from ap_management.services.planner_exceptions import (
     DatasetBindingError,
     DatasetNotFoundError,
@@ -247,6 +247,21 @@ async def test_a_chain_shares_one_dataset_node():
         str(_operator(ap, name).id) for name in ("Text to SQL", "Execute SQL"))
     execute = result.model_dump(mode="json")["state"][str(_operator(ap, "Execute SQL").id)]
     assert execute == {"inputs": {"max_rows": 100}}
+
+
+@pytest.mark.asyncio
+async def test_a_parent_data_type_takes_the_node_of_a_subtype():
+    """No node is labelled StructuredData: the input takes the RelationalDatabase."""
+    ap = (await LocalAPCatalog(ASSETS).get(TEXT_TO_SQL_AP)).model_copy(deep=True)
+    for port in _operator(ap, "Text to SQL").properties["inputs"]:
+        if port["name"] == "db":
+            port["type"] = "StructuredData"
+    dataset = next(d for d in LocalDatasetCatalog(ASSETS / "datasets").catalog
+                   if any(str(n.id) == RELATIONAL_DATASET for n in d.nodes))
+
+    bound = _bind_data(ap, [dataset])
+
+    assert _inputs_from(bound, DB_NODE) == [str(_operator(bound, "Text to SQL").id)]
 
 
 @pytest.mark.asyncio
