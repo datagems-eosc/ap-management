@@ -7,6 +7,7 @@ APs a live LLM happens to pick.
 from pathlib import Path
 
 import pytest
+from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 
 from ap_management.internal.graph_utils import iter_operators
@@ -332,6 +333,28 @@ async def test_nothing_is_saved_when_switched_off_nor_for_one_step_or_magic_plan
 
     assert len(catalog.catalog) == size
     assert await catalog.find(str(off.ap.root.id)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_fan_out_is_not_saved():
+    """Text to SQL feeding both Execute SQL and another step has two last operators:
+    the catalogue cannot describe it, so it stays out of moma."""
+    catalog = LocalAPCatalog(ASSETS)
+    size = len(catalog.catalog)
+    chain = (await _chain(catalog, save=False)).ap
+    graph = chain.model_dump(mode="json", by_alias=True)
+    last = next(n for n in graph["nodes"] if n["properties"].get("name") == "Execute SQL"
+                and "Operator" in n["labels"])
+    twin = {**last, "id": "00000000-0000-4000-8000-0000000000aa"}
+    graph["nodes"].append(twin)
+    graph["edges"] += [{**e, "from": twin["id"]} for e in graph["edges"] if e["from"] == last["id"]]
+    parts = [await catalog.get(TEXT_TO_SQL_AP), await catalog.get(EXECUTE_SQL_AP)]
+
+    planner = _planner(catalog=catalog, save=True)
+    result = await planner._saved_composition(AnalyticalPattern.model_validate(graph), parts)
+
+    assert len(catalog.catalog) == size
+    assert len(list(iter_operators(result))) == 3
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from moma_management.domain.analytical_pattern import AnalyticalPattern
+from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 
 from ap_management.services.ap_catalog.catalog import APSummary
 from ap_management.services.dataset_catalog import DatasetSummary, LocalDatasetCatalog
@@ -67,6 +68,18 @@ async def test_search_aps_leaves_data_inputs_out_of_entry_inputs():
     [summary] = await _run_search(catalog, datasets=[])
 
     assert [i.name for i in summary.entry_inputs] == ["question"]
+
+
+@pytest.mark.asyncio
+async def test_an_ap_that_is_not_one_chain_is_left_out_not_fatal():
+    """A fan-out saved in moma once made every search, and so every plan, fail."""
+    catalog = _StubCatalog("06_ap_two_op_chain.json", "09_ap_text_to_sql_db.json")
+    two_ends = catalog._aps[0]
+    two_ends.edges = [e for e in two_ends.edges if EdgeLabel.follows not in e.labels]
+
+    summaries = await _run_search(catalog, datasets=[])
+
+    assert [s.id for s in summaries] == [str(catalog._aps[1].root.id)]
 
 
 class _StubCatalog:

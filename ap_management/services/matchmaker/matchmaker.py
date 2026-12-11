@@ -88,19 +88,23 @@ class Matchmaker:
             """
             nonlocal searches
             searches += 1
-            aps = await self.catalog.search(query)
-            known_ids.update(str(ap.root.id) for ap in aps)
-            if not datasets:
+            results: List[APSummary] = []
+            for ap in await self.catalog.search(query):
+                try:
+                    summary = APSummary.from_ap(ap)
+                except ValueError as e:
+                    # One AP that is not a single chain (a fan-out anyone posted to moma)
+                    # must not fail the search, and with it every plan.
+                    logger.warning("Skipping AP %s: %s", ap.root.id, e)
+                    continue
+                known_ids.add(str(ap.root.id))
                 # With no datasets to check against, an empty compatible_dataset_ids on
                 # every result would read as "incompatible with everything" -- omit it.
-                return [APSummary.from_ap(ap) for ap in aps]
-            return [
-                AnnotatedAPSummary(
-                    **APSummary.from_ap(ap).model_dump(),
+                results.append(summary if not datasets else AnnotatedAPSummary(
+                    **summary.model_dump(),
                     compatible_dataset_ids=compatible_dataset_ids(ap, datasets),
-                )
-                for ap in aps
-            ]
+                ))
+            return results
 
         agent = self.llm.create_agent(
             name="Matchmaker",

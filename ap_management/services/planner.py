@@ -16,6 +16,7 @@ from ap_management.internal.dataset_compat import (
     describe_requirements,
 )
 from ap_management.internal.graph_utils import (
+    find_entry_operator,
     find_terminal_operator,
     is_data_type,
     iter_operators,
@@ -214,6 +215,14 @@ class Planner:
         """
         composition = _as_composition(ap, parts)
         ap_id = str(composition.root.id)
+        try:
+            find_entry_operator(composition)
+            find_terminal_operator(composition)
+        except ValueError as e:
+            # A step fed by an earlier step's output plus another one gives a fan-out:
+            # the catalogue (APSummary) only describes single chains, so keep it out.
+            logger.info("Composition not saved: not a single chain", ap_id=ap_id, error=str(e))
+            return composition
         try:
             stored = await self.ap_catalog.find(ap_id)
             if stored is not None:
