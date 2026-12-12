@@ -15,7 +15,7 @@ Planning is the entry point used by MoMa: a natural-language request first goes 
 
 - **AP Planning** – `POST /api/v1/aps/plan` turns a natural-language task into a runnable AP.
 - **Dataset-aware** – dataset ids constrain which operators can apply (a SQL operator needs a relational or tabular dataset, not a PDF corpus) and ground the suggested parameter values. The planned AP contains no dataset nodes; it is only guaranteed to be *compatible* with them.
-- **Magic operator** – opt-in per request, fills a step no catalogued AP covers with a generic LLM-backed operator.
+- **Magic operator** – opt-in per request, fills a step no catalogued AP covers with a generic LLM-backed operator. It only transforms what a step already has (explain, summarize, reformat): a question needing information no dataset holds is refused with `404`, naming what is missing.
 - **AP Composition** – `POST /analytical-patterns/compose` merges two PG-JSON APs into a composed AP.
 - **Simple strategy** – exact type-matching between AP1's last operator outputs and AP2's first operator inputs (no LLM required).
 - **Agentic strategy** – an LLM (via [LiteLLM](https://docs.litellm.ai/)) finds semantic mappings when types or names differ (e.g. `query` → `sql`).
@@ -37,7 +37,7 @@ curl -X POST http://localhost:5000/api/v1/aps/plan \
 |---|---|---|
 | `task` | – | The natural-language task to plan for. |
 | `dataset_ids` | `[]` | Datasets the plan must run against, as returned by cross-dataset-discovery. |
-| `allow_magic_operator` | `false` | Allow uncovered steps to be filled by a generic LLM operator instead of failing with `404`. |
+| `allow_magic_operator` | `false` | Allow uncovered transformation steps to be filled by a generic LLM operator instead of failing with `404`. Information no dataset holds is still a `404`. |
 | `verbose` | `false` | Also return `verbose_plan` (see below). |
 
 The response is the plan, `{ap, state}`, which the DMM executes as is. An operator input

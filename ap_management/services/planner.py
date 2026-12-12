@@ -1,6 +1,6 @@
 import asyncio
 from datetime import date
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import UUID, uuid5
 
 import structlog
@@ -171,6 +171,16 @@ class Planner:
                 logger.error("AP composition failed", error=str(e))
                 raise PlannerCompositionError(
                     f"Failed to compose APs: {e}") from e
+            # A step the composer could not wire to the previous one only follows it: the
+            # plan forks and ends in two answers, and nothing can be chained after it.
+            try:
+                find_terminal_operator(ap)
+            except ValueError as e:
+                logger.error("Composed AP forks", step=step.role, error=str(e))
+                raise PlannerCompositionError(
+                    f"Failed to compose APs: the step '{step.role}' takes nothing from the "
+                    "step before it, so the plan would end in two separate answers. "
+                    "Ask the parts of the question separately.") from e
 
         # A new composition of catalogued APs goes to moma, so that its runs are recorded
         # under an AP moma knows. Magic steps are written for one question: not saved.
@@ -184,7 +194,8 @@ class Planner:
                 describe_requirements(
                     ap), [k for d in datasets for k in d.kinds]
             )
-        ap = _bind_data(ap, dataset_graphs)
+        ap = _bind_data(ap, dataset_graphs, {s.dataset_id for s in steps if s.dataset_id})
+        in_ap = {str(n.id) for n in ap.nodes}
 
         parameters = self._suggest_parameters(
             task, ap, datasets, magic_instructions)
@@ -199,8 +210,11 @@ class Planner:
             verbose_plan=VerbosePlan(
                 reasoning=reasoning,
                 steps=steps,
+                # The datasets the plan reads (or all requested, when it binds none).
                 datasets=[DatasetRef(id=d.id, name=d.name, kinds=d.kinds)
-                          for d in datasets],
+                          for d, g in zip(datasets, dataset_graphs)
+                          if any(str(n.id) in in_ap for n in g.nodes)]
+                or [DatasetRef(id=d.id, name=d.name, kinds=d.kinds) for d in datasets],
                 used_magic_operator=bool(magic_instructions),
                 instantiation_parameters=parameters,
             ),
@@ -244,8 +258,7 @@ class Planner:
     ) -> Tuple[List[TaskResolution], str]:
         """Ask the matchmaker for an ordered list of AP steps, and its reasoning.
 
-        When it finds nothing: a lone magic step if the caller allowed one, otherwise
-        `NoApFoundError`. Steps that leave part of the task uncovered: `NoApFoundError`.
+        When it finds nothing, or leaves part of the task uncovered: `NoApFoundError`.
         """
         try:
             ap_list = await self.matchmaker.resolve(
@@ -257,25 +270,21 @@ class Planner:
             raise MatchmakerError(
                 f"Matchmaker failed to process task: {e}") from e
 
-        if ap_list.steps and ap_list.uncovered:
+        # Refused rather than answered in part: the user would not know what is missing.
+        # A magic step is not a fallback for an empty answer either: it would answer
+        # from the LLM's memory, which the matchmaker is told never to do.
+        if ap_list.uncovered:
             logger.info("Task only partially covered",
                         uncovered=ap_list.uncovered, reasoning=ap_list.reasoning)
             raise NoApFoundError(
                 f"{ap_list.reasoning} (not covered: {'; '.join(ap_list.uncovered)})")
 
-        if ap_list.steps:
-            logger.info(
-                "Matchmaker resolved steps", step_count=len(ap_list.steps)
-            )
-            return ap_list.steps, ap_list.reasoning
-
-        if not allow_magic_operator:
+        if not ap_list.steps:
             logger.info("No APs found for task", reasoning=ap_list.reasoning)
             raise NoApFoundError(ap_list.reasoning)
 
-        logger.info("No APs found, falling back to a magic operator",
-                    reasoning=ap_list.reasoning)
-        return [TaskResolution(role=task, analytical_pattern_id=MAGIC_STEP_SENTINEL)], ap_list.reasoning
+        logger.info("Matchmaker resolved steps", step_count=len(ap_list.steps))
+        return ap_list.steps, ap_list.reasoning
 
     async def _fetch_datasets(self, dataset_ids: List[str]) -> List[Dataset]:
         """Fetch every requested dataset concurrently."""
@@ -372,7 +381,8 @@ def _unsatisfied_inputs(ap: AnalyticalPattern, operator: Node) -> List[OperatorP
     ]
 
 
-def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset]) -> AnalyticalPattern:
+def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
+               chosen: Set[str] = frozenset()) -> AnalyticalPattern:
     """Wire each data input to the node of its type (or of a subtype, for a parent
     type such as StructuredData) in the requested datasets.
 
@@ -380,6 +390,9 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset]) -> AnalyticalPatt
     plus an `input` edge without a mapping from it to the operator: the AP Executor
     passes the whole node to the input of that type. New nodes go at the end, so node
     positions that mappings point at (`to['inputs']['nodes'][3]...`) stay valid.
+
+    When an input matches nodes of several datasets, the ones the matchmaker chose for
+    its steps (`chosen` dataset ids) win.
 
     Raises:
         DatasetBindingError: when a required data input matches no node, or when an
@@ -399,6 +412,8 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset]) -> AnalyticalPatt
                 continue
             fits = [(ds, node) for ds in datasets for node in ds.nodes
                     if accepts(port["type"], node.labels)]
+            if len(fits) > 1:
+                fits = [f for f in fits if str(f[0].root_id) in chosen] or fits
             if len(fits) != 1:
                 if not fits and not port.get("required", True):
                     continue

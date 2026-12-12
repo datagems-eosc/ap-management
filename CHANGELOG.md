@@ -1,2 +1,6 @@
-## Features
-- `POST /aps/plan` takes `allow_web_search` (off by default). Off, `search_aps` never shows an AP with a Web Search step (a `Web_Search_Operator` node), saved compositions included, so the planner cannot use one. On, the planner prompt gets a "data first" rule: search the web only for what no given dataset holds, after the dataset steps, and answer from the results in a following step. The search text leaves the system, including values from the previous step's result.
+## Fixes
+- A question needing information no dataset holds is refused (`404`, naming what is missing) instead of answered in part. The matchmaker checks that a table column holds each value the task asks for, with or without web search; before, a SQL step was planned for a column that does not exist and the answer silently left that part out.
+- The magic operator only transforms what a step already has (explain, summarize, reformat). It no longer supplies facts from the LLM's memory (a plot, a net worth, a forecast), and a request no AP covers is a `404` instead of one magic step answering the whole question.
+- An entry input that lists the values it accepts (`Available: ...`) no longer runs on another value: "questions on integrals" was planned as algebra questions.
+- With several datasets of the same type (two relational ones), each step names the dataset it reads and the data input is bound to that one, instead of failing with `422 Request only one`. `verbose_plan.datasets` lists the datasets the plan reads.
+- A plan that forks (the composer could not wire a step to the previous one, so the plan would end in two separate answers) is refused with `422` naming the step, instead of a `500` or a plan where one answer gets lost.

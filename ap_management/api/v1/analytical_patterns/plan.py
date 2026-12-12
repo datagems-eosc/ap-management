@@ -38,7 +38,8 @@ class PlanPayload(BaseModel):
         default=False,
         description=(
             "Allow steps no catalogued AP covers to be filled by a generic LLM-backed "
-            "'magic' operator, instead of failing with 404. Off by default."
+            "'magic' operator, instead of failing with 404. Magic only transforms what a "
+            "step already has: information no dataset holds is still a 404. Off by default."
         ),
     )
     allow_web_search: bool = Field(

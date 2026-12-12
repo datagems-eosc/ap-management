@@ -1,7 +1,7 @@
 import json
 import re
 from logging import getLogger
-from typing import List
+from typing import Optional, List
 
 from pydantic import BaseModel, Field
 
@@ -35,6 +35,11 @@ class TaskResolution(BaseModel):
     )
     analytical_pattern_id: str = Field(
         description="The 'id' field from the APSummary returned by search_aps."
+    )
+    dataset_id: Optional[str] = Field(
+        default=None,
+        description="The dataset this step reads, from the AP's compatible_dataset_ids. "
+                    "Empty for a step that reads no dataset.",
     )
 
 
@@ -349,6 +354,18 @@ Rules:
 - Prefer APs compatible with the datasets that best match the task's subject.
 - When several datasets are given, different steps of the chain may read from different
   datasets. The chain itself stays linear — one AP after another, no branching.
+- Set each step's `dataset_id` to the dataset it reads: the one, among the AP's
+  `compatible_dataset_ids`, whose tables hold what the step needs. Leave it empty for a
+  step that reads no dataset.
+- A step only returns what its data holds. Before relying on a dataset for a value the
+  task asks for, find the table and column that hold it. When no column holds it (the
+  task asks for a track length and no table has one), no SQL step can return it: list it
+  in `uncovered` ("The circuit's track length: no dataset column holds it"), unless
+  another step of the plan fetches it.
+- An entry input whose description lists the values it accepts ("Available: ...")
+  covers only those. When the task asks for another one (integrals, when only
+  Derivatives is listed), the AP does not cover it: list it in `uncovered` rather than
+  run it on a different value.
 """
 
 
@@ -371,11 +388,15 @@ Rules:
   covers.
 - A magic step takes a single input from the previous step's terminal_outputs (or, if it
   is the first step, from the user's task) and produces one string output.
-- A magic step may be the only step, when nothing in the catalogue addresses the task.
+- A magic step transforms what it is given: explain, summarize, compare, reformat or
+  compute from the previous step's output or the user's own words. It never supplies
+  facts that neither holds — a plot, a net worth, a forecast, a date, a figure about
+  the world. Such a fact is missing information, not a transformation: list it in
+  `uncovered`, and do not add a magic step to produce it.
+- A magic step may be the only step, when the task only transforms what the user wrote.
 - Do not use more than one magic step in a row: collapse consecutive gaps into a single
   magic step whose role describes the whole transformation.
-- A gap is filled with a magic step, not reported: with the magic operator available,
-  `uncovered` stays empty.
+- A transformation gap is filled with a magic step, not reported in `uncovered`.
 """
 
 
@@ -387,9 +408,11 @@ public web and returns results with their URLs.
 
 Rules:
 - Data in the system comes first. Use Web Search only for information that none of
-  the given datasets holds: read their tables and columns before deciding.
+  the given datasets holds: read their tables and columns before deciding. A fact
+  Web Search fetches is not `uncovered`.
 - When a dataset holds part of what the task needs, get that part from the dataset
   first, and search the web only for the rest, using the dataset's result as context.
 - Web Search returns evidence, not an answer: follow it with a step that answers from
-  the results and cites their URLs.
+  the results and cites their URLs. That step transforms the results (a magic step when
+  no AP does it): it is never `uncovered`.
 """

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from moma_management.domain.analytical_pattern import AnalyticalPattern
+from moma_management.domain.dataset import Dataset
 from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 
 from ap_management.internal.graph_utils import iter_operators
@@ -30,6 +31,7 @@ from ap_management.services.planner_exceptions import (
     DatasetNotFoundError,
     NoApFoundError,
     NoCompatibleDatasetError,
+    PlannerCompositionError,
 )
 from ap_management.services.value_suggester import ValueSuggester
 
@@ -147,27 +149,42 @@ async def test_partially_covered_task_is_rejected():
 
 
 @pytest.mark.asyncio
-async def test_gap_without_steps_still_falls_back_to_magic():
-    result = await _planner(uncovered=["everything"]).plan(
-        "something uncovered", allow_magic_operator=True)
-    assert result.verbose_plan.used_magic_operator
+async def test_a_step_not_wired_to_the_previous_one_is_refused():
+    """The composer only adds a `follows` edge when it cannot wire two steps: the plan
+    would end in two answers, and chaining a third step used to be an HTTP 500."""
+    class _Unwired:
+        async def compose(self, ap1, ap2):
+            # AP2's operators join AP1's root, with no edge to AP1's operators.
+            root1, root2 = str(ap1.root.id), str(ap2.root.id)
+            dump = lambda items: [i.model_dump(mode="json", by_alias=True) for i in items]
+            edges = dump(ap1.edges or []) + dump(ap2.edges or [])
+            for e in edges:
+                e["from"] = root1 if e["from"] == root2 else e["from"]
+            return AnalyticalPattern.model_validate({
+                "nodes": dump(ap1.nodes) + dump(n for n in ap2.nodes if str(n.id) != root2),
+                "edges": edges,
+            })
+
+    planner = _planner(_step(NL_TO_SQL_AP), _step(MAGIC_STEP_SENTINEL, "haiku it"))
+    planner.composer = _Unwired()
+    with pytest.raises(PlannerCompositionError, match="'haiku it' takes nothing from the step before"):
+        await planner.plan("translate then haiku", allow_magic_operator=True)
 
 
 @pytest.mark.asyncio
-async def test_magic_answers_the_whole_task_when_nothing_matches():
-    """No steps + the flag: the matchmaker's empty result becomes one synthetic magic
-    step, which the compose loop turns into a single-operator AP."""
-    result = await _planner().plan("something uncovered", allow_magic_operator=True)
+async def test_missing_information_is_refused_even_with_magic():
+    """A magic step would answer the missing part from the LLM's memory."""
+    with pytest.raises(NoApFoundError) as exc:
+        await _planner(_step(NL_TO_SQL_AP), uncovered=["The track length: no column holds it"]).plan(
+            "Which circuit hosted most races, and how long is its track?", allow_magic_operator=True)
+    assert "The track length" in exc.value.reason
 
-    operators = list(iter_operators(result.ap))
-    assert len(operators) == 1
-    assert "Magic_Operator" in operators[0].labels
-    assert result.verbose_plan.used_magic_operator
 
-    instruction = next(
-        p for p in result.verbose_plan.instantiation_parameters if p.name == "instruction")
-    assert instruction.suggested_value == INSTRUCTION
-    assert instruction.operator_id == str(operators[0].id)
+@pytest.mark.asyncio
+async def test_no_steps_is_refused_even_with_magic():
+    """Nothing matches: no magic step answering the whole task from the LLM's memory."""
+    with pytest.raises(NoApFoundError):
+        await _planner().plan("What will the weather be in Monaco tomorrow?", allow_magic_operator=True)
 
 
 @pytest.mark.asyncio
@@ -263,6 +280,36 @@ async def test_a_parent_data_type_takes_the_node_of_a_subtype():
     bound = _bind_data(ap, [dataset])
 
     assert _inputs_from(bound, DB_NODE) == [str(_operator(bound, "Text to SQL").id)]
+
+
+@pytest.mark.asyncio
+async def test_with_two_relational_datasets_sql_runs_on_the_one_the_step_chose():
+    other = RELATIONAL_DATASET.replace("d1", "d3", 1)
+    planner = _planner(TaskResolution(role="count", analytical_pattern_id=TEXT_TO_SQL_AP,
+                                      dataset_id=other))
+    text = (ASSETS / "datasets" / "01_relational_db.json").read_text()
+    planner.dataset_catalog.catalog.append(
+        Dataset.model_validate_json(text.replace("d1000000-", "d3000000-")))
+
+    result = await planner.plan("count students", [RELATIONAL_DATASET, other])
+
+    assert _inputs_from(result.ap, DB_NODE.replace("d1", "d3", 1)) == [
+        str(_operator(result.ap, "Text to SQL").id)]
+    assert DB_NODE not in {str(n.id) for n in result.ap.nodes}
+    assert [d.id for d in result.verbose_plan.datasets] == [other]
+
+
+@pytest.mark.asyncio
+async def test_a_dataset_no_step_names_is_still_bound_when_unambiguous():
+    """The LLM leaves dataset_id empty now and then: only a choice between several
+    datasets of the input's type uses it."""
+    planner = _planner(TaskResolution(role="count", analytical_pattern_id=TEXT_TO_SQL_AP,
+                                      dataset_id=PDF_DATASET))
+
+    result = await planner.plan("count students", [RELATIONAL_DATASET, PDF_DATASET])
+
+    assert _inputs_from(result.ap, DB_NODE) == [str(_operator(result.ap, "Text to SQL").id)]
+    assert [d.id for d in result.verbose_plan.datasets] == [RELATIONAL_DATASET]
 
 
 @pytest.mark.asyncio
