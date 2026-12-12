@@ -1,5 +1,2 @@
-## Features
-- The planner sees a few sampled values of each column (at most 3, cut to 40 characters) when the dataset was profiled. It can then tell what a column really holds: a `movies.description` of "2017 Nigerian film" is not a plot, so a plot summary is refused instead of being answered from the LLM's memory.
-
 ## Fixes
-- A step that reads nothing from the steps before it is refused (`422`), even when the composer ordered it after them with a `follows` edge. The plan would otherwise end in two separate answers, one of which got lost (e.g. "make MCQs on derivatives, and find websites to study").
+- A step wired to an earlier step than the last one is refused (`422`). The last step stayed a final step next to the new one, so the plan ended in two separate answers, and a step chained after them failed with a `500` ("2 terminal operators"). Seen on "Generate multiple-choice questions on derivatives and explain them. Find websites where I can study", where Web Search read the questions instead of the explanations.

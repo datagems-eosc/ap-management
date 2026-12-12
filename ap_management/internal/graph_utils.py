@@ -93,6 +93,16 @@ def reads_from(ap: AnalyticalPattern, earlier_ops: Set[str]) -> bool:
                and str(e.to) not in earlier_ops for e in ap.edges or [])
 
 
+def terminal_operators(ap: AnalyticalPattern) -> List[Node]:
+    """The operators no other operator follows: the AP's final steps."""
+    op_ids = {str(n.id) for n in ap.nodes if _is_operator(n)}
+    ops_as_to = {
+        str(e.to) for e in ap.edges or []
+        if e.labels == [EdgeLabel.follows] and str(e.from_) in op_ids and str(e.to) in op_ids
+    }
+    return [n for n in ap.nodes if _is_operator(n) and str(n.id) not in ops_as_to]
+
+
 def find_terminal_operator(ap: AnalyticalPattern) -> Node:
     """
     Return the terminal operator of ap: the one no other operator follows
@@ -101,14 +111,7 @@ def find_terminal_operator(ap: AnalyticalPattern) -> Node:
     The composer stores follows edges as `from: later_op → to: earlier_op`, so the
     terminal (last) operator never appears as `to`.
     """
-    nodes = ap.nodes
-    edges = ap.edges or []
-    op_ids = {str(n.id) for n in nodes if _is_operator(n)}
-    ops_as_to = {
-        str(e.to) for e in edges
-        if e.labels == [EdgeLabel.follows] and str(e.from_) in op_ids and str(e.to) in op_ids
-    }
-    terminals = [n for n in nodes if _is_operator(n) and str(n.id) not in ops_as_to]
+    terminals = terminal_operators(ap)
     if len(terminals) > 1:
         raise ValueError(
             f"Wrong graph topology. AP has {len(terminals)} terminal operators, expected exactly 1")

@@ -1,3 +1,4 @@
+from uuid import uuid4
 """Planner wiring, driven by stubs.
 
 These assert structural invariants of the plan the planner builds -- which operator each
@@ -11,7 +12,7 @@ from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
 from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 
-from ap_management.internal.graph_utils import find_terminal_operator, iter_operators
+from ap_management.internal.graph_utils import find_entry_operator, find_terminal_operator, iter_operators
 from ap_management.services.ap_catalog.local_catalog import LocalAPCatalog
 from ap_management.services.composer import Composer, SimpleComposition
 from ap_management.services.dataset_catalog import LocalDatasetCatalog
@@ -173,6 +174,38 @@ async def test_a_step_not_wired_to_the_previous_one_is_refused():
     planner.composer = _Unwired()
     with pytest.raises(PlannerCompositionError, match="'haiku it' takes nothing from the step before"):
         await planner.plan("translate then haiku", allow_magic_operator=True)
+
+
+@pytest.mark.asyncio
+async def test_a_step_wired_to_an_earlier_step_than_the_last_is_refused():
+    """The composer may wire a new step to the first step's output instead of the last
+    one's: data flows, but the last step stays a final step next to the new one. Seen
+    live (MCQ, explain, then Web Search on the MCQs): the next magic step was a 500."""
+    class _FromFirst:
+        async def compose(self, ap1, ap2):
+            # AP2's operator reads the first operator's output and only follows it.
+            root1, root2 = str(ap1.root.id), str(ap2.root.id)
+            first = str(find_entry_operator(ap1).id)
+            dump = lambda items: [i.model_dump(mode="json", by_alias=True) for i in items]
+            edges = dump(ap1.edges or []) + dump(ap2.edges or [])
+            for e in edges:
+                e["from"] = root1 if e["from"] == root2 else e["from"]
+            produced = str(uuid4())
+            op2 = str(next(iter_operators(ap2)).id)
+            edges += [{"from": first, "to": produced, "labels": ["output"]},
+                      {"from": produced, "to": op2, "labels": ["input"]},
+                      {"from": op2, "to": first, "labels": ["follows"]}]
+            return AnalyticalPattern.model_validate({
+                "nodes": dump(ap1.nodes) + dump(n for n in ap2.nodes if str(n.id) != root2)
+                + [{"id": produced, "labels": ["ResultType", "string"], "properties": {"name": "sql"}}],
+                "edges": edges,
+            })
+
+    planner = _planner(_step(NL_TO_SQL_AP), _step(MAGIC_STEP_SENTINEL, "explain it"),
+                       _step(MAGIC_STEP_SENTINEL, "haiku it"))
+    planner.composer = _FromFirst()
+    with pytest.raises(PlannerCompositionError, match="'haiku it' reads from an earlier step"):
+        await planner.plan("translate, explain, then haiku", allow_magic_operator=True)
 
 
 @pytest.mark.asyncio
