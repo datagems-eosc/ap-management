@@ -11,7 +11,7 @@ from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
 from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 
-from ap_management.internal.graph_utils import iter_operators
+from ap_management.internal.graph_utils import find_terminal_operator, iter_operators
 from ap_management.services.ap_catalog.local_catalog import LocalAPCatalog
 from ap_management.services.composer import Composer, SimpleComposition
 from ap_management.services.dataset_catalog import LocalDatasetCatalog
@@ -154,12 +154,16 @@ async def test_a_step_not_wired_to_the_previous_one_is_refused():
     would end in two answers, and chaining a third step used to be an HTTP 500."""
     class _Unwired:
         async def compose(self, ap1, ap2):
-            # AP2's operators join AP1's root, with no edge to AP1's operators.
+            # AP2's operator joins AP1's root and only `follows` AP1's last operator, as
+            # the composer leaves it when no output fits: one line by run order, but no
+            # value reaches AP2.
             root1, root2 = str(ap1.root.id), str(ap2.root.id)
             dump = lambda items: [i.model_dump(mode="json", by_alias=True) for i in items]
             edges = dump(ap1.edges or []) + dump(ap2.edges or [])
             for e in edges:
                 e["from"] = root1 if e["from"] == root2 else e["from"]
+            edges.append({"from": str(next(iter_operators(ap2)).id),
+                          "to": str(find_terminal_operator(ap1).id), "labels": ["follows"]})
             return AnalyticalPattern.model_validate({
                 "nodes": dump(ap1.nodes) + dump(n for n in ap2.nodes if str(n.id) != root2),
                 "edges": edges,

@@ -16,11 +16,16 @@ _COLUMN_LABELS = frozenset({"Column", "ColumnTable", "ColumnCSV"})
 # decide whether an operator applies. Project only the shape, and cap it.
 MAX_TABLES = 10
 MAX_COLUMNS_PER_TABLE = 25
+# A few of the values the profiler sampled, so the LLM sees what a column holds: a
+# `description` of "2017 Nigerian film" is not a plot.
+MAX_SAMPLES = 3
+MAX_SAMPLE_CHARS = 40
 
 
 class ColumnSummary(BaseModel):
     name: str
     type: str | None = None
+    sample: List[str] = []
 
 
 class TableSummary(BaseModel):
@@ -104,11 +109,21 @@ def _summarize_tables(ds: Dataset) -> List[TableSummary]:
                 ColumnSummary(
                     name=(c.properties or {}).get("name", ""),
                     type=(c.properties or {}).get("dataType"),
+                    sample=_sample(c),
                 )
                 for c in columns[:MAX_COLUMNS_PER_TABLE]
             ],
         ))
     return summaries
+
+
+def _sample(column: Node) -> List[str]:
+    """The first distinct non-empty sampled values of a column, each cut short."""
+    values = (column.properties or {}).get("sample") or []
+    if not isinstance(values, list):
+        return []
+    cut = (str(v)[:MAX_SAMPLE_CHARS] for v in values if v not in (None, ""))
+    return list(dict.fromkeys(cut))[:MAX_SAMPLES]
 
 
 def _distinct(values: Iterable) -> List[str]:

@@ -341,7 +341,8 @@ DATASETS_PROMPT_SECTION = """
 The user message lists the datasets the plan must run against. Each dataset has an
 `id`, a `name`, a `description`, `kinds` (the kind of data it holds, e.g.
 `RelationalDatabase`, `PdfSet`), `keywords`, `encoding_formats` and,
-for tabular data, `tables` with their columns.
+for tabular data, `tables` with their columns (with a few `sample` values when the
+dataset was profiled: read them to know what a column really holds).
 
 A dataset's kind determines which operators can apply to it — SQL operators need a
 relational or tabular dataset, PDF operators need a document set, and so on. That check

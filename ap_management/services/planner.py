@@ -17,6 +17,7 @@ from ap_management.internal.dataset_compat import (
 )
 from ap_management.internal.graph_utils import (
     find_entry_operator,
+    reads_from,
     find_terminal_operator,
     is_data_type,
     iter_operators,
@@ -165,22 +166,21 @@ class Planner:
                 continue
 
             logger.info("Composing APs")
+            earlier_ops = {str(op.id) for op in iter_operators(ap)}
             try:
                 ap = await self.composer.compose(ap, next_ap)
             except (CompositionInputError, CompositionImpossibleError, CompositionInternalError) as e:
                 logger.error("AP composition failed", error=str(e))
                 raise PlannerCompositionError(
                     f"Failed to compose APs: {e}") from e
-            # A step the composer could not wire to the previous one only follows it: the
-            # plan forks and ends in two answers, and nothing can be chained after it.
-            try:
-                find_terminal_operator(ap)
-            except ValueError as e:
-                logger.error("Composed AP forks", step=step.role, error=str(e))
+            # A step the composer could not wire to the previous one at most follows it:
+            # the plan forks and ends in two separate answers, one of which gets lost.
+            if not reads_from(ap, earlier_ops):
+                logger.error("Composed AP forks", step=step.role)
                 raise PlannerCompositionError(
                     f"Failed to compose APs: the step '{step.role}' takes nothing from the "
                     "step before it, so the plan would end in two separate answers. "
-                    "Ask the parts of the question separately.") from e
+                    "Ask the parts of the question separately.")
 
         # A new composition of catalogued APs goes to moma, so that its runs are recorded
         # under an AP moma knows. Magic steps are written for one question: not saved.

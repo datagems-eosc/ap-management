@@ -80,6 +80,19 @@ def wired_input_names(ap: AnalyticalPattern, operator_id: str) -> Set[str]:
     return wired
 
 
+def reads_from(ap: AnalyticalPattern, earlier_ops: Set[str]) -> bool:
+    """Whether an operator outside `earlier_ops` reads an output of one of them
+    (operator -output-> ResultType -input-> operator).
+
+    `follows` edges only order the run: a step that follows another without reading
+    anything from it starts a separate branch.
+    """
+    produced = {str(e.to) for e in ap.edges or []
+                if EdgeLabel.output in e.labels and str(e.from_) in earlier_ops}
+    return any(EdgeLabel.input in e.labels and str(e.from_) in produced
+               and str(e.to) not in earlier_ops for e in ap.edges or [])
+
+
 def find_terminal_operator(ap: AnalyticalPattern) -> Node:
     """
     Return the terminal operator of ap: the one no other operator follows

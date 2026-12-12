@@ -94,6 +94,30 @@ def test_wide_dataset_is_capped():
     assert len(summary.tables[0].columns) == MAX_COLUMNS_PER_TABLE
 
 
+def test_a_column_shows_a_few_short_sample_values():
+    """What a column holds is in its values: "description" may be a plot or a one-liner."""
+    from moma_management.domain.generated.edges.edge_schema import Edge
+    from moma_management.domain.generated.nodes.node_schema import Node
+
+    root, table, col, bare = (f"e2000000-0000-4000-8000-00000000000{i}" for i in range(4))
+    long = "2017 Nigerian film directed by Abiodun Olanrewaju"
+    dataset = Dataset.model_construct(
+        nodes=[
+            Node(id=root, labels=["sc:Dataset"], properties={"name": "d"}),
+            Node(id=table, labels=["CSV", "Data"], properties={"name": "movies.csv"}),
+            Node(id=col, labels=["ColumnCSV", "Column"], properties={
+                "name": "description", "sample": [None, long, "", long, "French film", 42, "x"]}),
+            Node(id=bare, labels=["ColumnCSV", "Column"], properties={"name": "title"}),
+        ],
+        edges=[Edge(**{"from": c, "to": table, "labels": ["source/fileObject"]}) for c in (col, bare)],
+    )
+
+    columns = DatasetSummary.from_dataset(dataset).tables[0].columns
+
+    assert columns[0].sample == [long[:40], "French film", "42"]
+    assert columns[1].sample == []
+
+
 def test_columns_read_from_either_direction():
     """MoMa links a column to its table (ColumnTable -> Table); older graphs the
     other way round. Built unvalidated: moma rejects one direction or the other."""
