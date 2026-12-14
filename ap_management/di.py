@@ -29,6 +29,7 @@ from ap_management.services.magic_operator import (
 )
 from ap_management.services.matchmaker import Matchmaker
 from ap_management.services.planner import Planner
+from ap_management.services.query_strategy import QueryStrategy
 from ap_management.services.value_suggester import ValueSuggester
 
 from .generated.moma_management.moma_management_client import MomaManagementClient
@@ -41,10 +42,10 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 
-def get_llm() -> LLM:
+def get_llm(model_variable: str = "LLM_API_MODEL") -> LLM:
     api_base = getenv("LLM_API_BASE")
     api_key = getenv("LLM_API_KEY", None)
-    model = getenv("LLM_API_MODEL")
+    model = getenv(model_variable) or getenv("LLM_API_MODEL")
     ssl_verify = getenv("LLM_SSL_VERIFY", "true").lower() == "true"
 
     if not all([api_base, model]):
@@ -144,6 +145,8 @@ def get_planner(
         value_suggester=value_suggester,
         dataset_catalog=dataset_catalog,
         magic_operator_builder=magic_operator_builder,
+        # Writing SQL over several datasets needs a stronger model than the rest.
+        query_strategy=QueryStrategy(llm=get_llm("QUERY_LLM_MODEL"), catalog=ap_catalog),
         save_generated_aps=getenv("SAVE_GENERATED_APS_IN_MOMA", "false").lower() == "true",
     )
 

@@ -33,6 +33,17 @@ class LLM:
 
         return response_format.model_validate_json(response.choices[0].message.content)
 
+    def text(self, prompt: str, *, timeout: int = 60) -> str:
+        """The model's plain-text answer to one user message."""
+        response = completion(
+            api_base=self.api_base,
+            **({"api_key": self.api_key} if self.api_key else {}),
+            model=self.model,
+            messages=[{"role": "user", "content": prompt}],
+            timeout=timeout,
+        )
+        return response.choices[0].message.content or ""
+
     def create_agent(self, name: str, instructions: str, tools: Optional[dict] = None, max_tool_iterations: int = 5) -> Agent:
         return OpenAIChatCompletionClient(
             api_key=self.api_key,

@@ -1,6 +1,6 @@
 import asyncio
 from datetime import date
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set
 from uuid import UUID, uuid5
 
 import structlog
@@ -41,6 +41,7 @@ from .composer.exceptions import (
     CompositionInternalError,
 )
 from .matchmaker import MAGIC_STEP_SENTINEL, Matchmaker, TaskResolution
+from .query_strategy import TABULAR, QueryStrategy
 from .planner_exceptions import (
     ApFetchError,
     DatasetBindingError,
@@ -84,10 +85,23 @@ class VerbosePlan(BaseModel):
     strategy: str = Field(
         default="catalogue",
         description="Which planning pass produced the plan, chosen by the planner: "
-                    "`catalogue` (catalogued APs only) or `catalogue_with_magic`.")
+                    "`catalogue` (catalogued APs only), `query` (one SQL query over the "
+                    "datasets) or `catalogue_with_magic`.")
     instantiation_parameters: List[SuggestedParameter] = Field(
         default=[],
         description="The values in `state`, one entry per input, with its type and default.")
+
+
+class _Resolution(NamedTuple):
+    """What a planning pass found: the steps, why, and which pass found them."""
+
+    steps: List[TaskResolution]
+    reasoning: str
+    strategy: str
+    # Input values the pass already knows, by input name (the query strategy's SQL).
+    inputs: Dict[str, Any] = {}
+    # The datasets the steps read, when a step reads several.
+    dataset_ids: Set[str] = frozenset()
 
 
 class PlanResult(BaseModel):
@@ -112,9 +126,11 @@ class Planner:
         dataset_catalog: DatasetCatalog,
         magic_operator_builder: MagicOperatorBuilder,
         *,
+        query_strategy: Optional[QueryStrategy] = None,
         save_generated_aps: bool = False,
     ):
         self.save_generated_aps = save_generated_aps
+        self.query_strategy = query_strategy
         self.matchmaker = matchmaker
         self.composer = composer
         self.ap_catalog = ap_catalog
@@ -137,8 +153,9 @@ class Planner:
         dataset_graphs = await self._fetch_datasets(dataset_ids)
         datasets = [DatasetSummary.from_dataset(d) for d in dataset_graphs]
         logger.info("Fetched datasets", kinds=[k for d in datasets for k in d.kinds])
-        steps, reasoning, strategy = await self._resolve_steps(
-            task, datasets, allow_magic_operator, allow_web_search)
+        resolution = await self._resolve_steps(
+            task, datasets, dataset_graphs, allow_magic_operator, allow_web_search)
+        steps = resolution.steps
 
         # Left-fold the steps into one AP. Magic steps are built on the fly; the
         # instructions they generate are collected to hand back as parameters.
@@ -208,11 +225,12 @@ class Planner:
                 describe_requirements(
                     ap), [k for d in datasets for k in d.kinds]
             )
-        ap = _bind_data(ap, dataset_graphs, {s.dataset_id for s in steps if s.dataset_id})
+        ap = _bind_data(ap, dataset_graphs,
+                        {s.dataset_id for s in steps if s.dataset_id} | resolution.dataset_ids)
         in_ap = {str(n.id) for n in ap.nodes}
 
         parameters = self._suggest_parameters(
-            task, ap, datasets, magic_instructions)
+            task, ap, datasets, magic_instructions, resolution.inputs)
         state: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for p in parameters:
             state.setdefault(p.operator_id, {"inputs": {}})[
@@ -222,7 +240,7 @@ class Planner:
             ap=ap,
             state=state,
             verbose_plan=VerbosePlan(
-                reasoning=reasoning,
+                reasoning=resolution.reasoning,
                 steps=steps,
                 # The datasets the plan reads (or all requested, when it binds none).
                 datasets=[DatasetRef(id=d.id, name=d.name, kinds=d.kinds)
@@ -231,7 +249,7 @@ class Planner:
                 or [DatasetRef(id=d.id, name=d.name, kinds=d.kinds) for d in datasets],
                 used_magic_operator=bool(magic_instructions),
                 instantiation_parameters=parameters,
-                strategy=strategy,
+                strategy=resolution.strategy,
             ),
         )
 
@@ -268,36 +286,46 @@ class Planner:
         return composition
 
     async def _resolve_steps(
-        self, task: str, datasets: List[DatasetSummary], allow_magic_operator: bool,
-        allow_web_search: bool = False,
-    ) -> Tuple[List[TaskResolution], str, str]:
-        """The steps, the matchmaker's reasoning and the strategy that found them.
+        self, task: str, datasets: List[DatasetSummary], dataset_graphs: List[Dataset],
+        allow_magic_operator: bool, allow_web_search: bool = False,
+    ) -> _Resolution:
+        """The steps of the first planning pass that covers the whole task.
 
-        Strategies in order, the first that covers the whole task wins: catalogued APs
-        alone, then the same with the magic operator when allowed, so that answers read
-        from data come before steps the LLM performs. Alessandra's query strategy will go
-        between the two. When none covers the task: `NoApFoundError`, with the last
-        attempt's reasons.
+        In order, so that answers read from data come before steps the LLM performs:
+        catalogued APs alone, one SQL query over the datasets (`QueryStrategy`), then
+        catalogued APs with the magic operator when allowed. When none covers the task:
+        `NoApFoundError`, with the matchmaker's last reasons.
+
+        One exception: a catalogue plan that reads one of several requested tabular
+        datasets may answer half of a question spanning them (circuits per country in F1,
+        without the movies of Wikidata), so the query strategy is asked too, and its plan
+        wins when it reads more of them.
         """
-        attempts = [("catalogue", False)]
+        ap_list = await self._match(task, datasets, False, allow_web_search)
+        catalogue = None
+        if ap_list.steps and not ap_list.uncovered:
+            catalogue = _Resolution(ap_list.steps, ap_list.reasoning, "catalogue")
+        read = {s.dataset_id for s in ap_list.steps if s.dataset_id}
+        tabular = [d for d in datasets if not set(TABULAR).isdisjoint(d.kinds)]
+        if catalogue and (not self.query_strategy or len(tabular) < 2 or len(read) > 1):
+            return catalogue
+
+        if self.query_strategy and dataset_graphs:
+            query = await self.query_strategy.plan(task, dataset_graphs)
+            if query and (not catalogue or len(query.dataset_ids) > max(len(read), 1)):
+                logger.info("Query strategy resolved the task", sql=query.sql)
+                return _Resolution(
+                    [TaskResolution(role="Run one SQL query over the datasets",
+                                    analytical_pattern_id=query.ap_id)],
+                    query.reasoning, "query",
+                    inputs={"sql_query": query.sql}, dataset_ids=set(query.dataset_ids))
+        if catalogue:
+            return catalogue
+
         if allow_magic_operator:
-            attempts.append(("catalogue_with_magic", True))
-        for strategy, magic in attempts:
-            try:
-                ap_list = await self.matchmaker.resolve(
-                    task, datasets, allow_magic_operator=magic,
-                    allow_web_search=allow_web_search,
-                )
-            except Exception as e:
-                logger.error("Matchmaker failed", error=str(e))
-                raise MatchmakerError(
-                    f"Matchmaker failed to process task: {e}") from e
+            ap_list = await self._match(task, datasets, True, allow_web_search)
             if ap_list.steps and not ap_list.uncovered:
-                logger.info("Matchmaker resolved steps", strategy=strategy,
-                            step_count=len(ap_list.steps))
-                return ap_list.steps, ap_list.reasoning, strategy
-            logger.info("Strategy did not cover the task", strategy=strategy,
-                        uncovered=ap_list.uncovered, reasoning=ap_list.reasoning)
+                return _Resolution(ap_list.steps, ap_list.reasoning, "catalogue_with_magic")
 
         # Refused rather than answered in part: the user would not know what is missing.
         # A magic step is not a fallback for an empty answer either: it would answer
@@ -306,6 +334,18 @@ class Planner:
             raise NoApFoundError(
                 f"{ap_list.reasoning} (not covered: {'; '.join(ap_list.uncovered)})")
         raise NoApFoundError(ap_list.reasoning)
+
+    async def _match(self, task: str, datasets: List[DatasetSummary], magic: bool,
+                     allow_web_search: bool):
+        try:
+            ap_list = await self.matchmaker.resolve(
+                task, datasets, allow_magic_operator=magic, allow_web_search=allow_web_search)
+        except Exception as e:
+            logger.error("Matchmaker failed", error=str(e))
+            raise MatchmakerError(f"Matchmaker failed to process task: {e}") from e
+        logger.info("Matchmaker answered", magic=magic, step_count=len(ap_list.steps),
+                    uncovered=ap_list.uncovered, reasoning=ap_list.reasoning)
+        return ap_list
 
     async def _fetch_datasets(self, dataset_ids: List[str]) -> List[Dataset]:
         """Fetch every requested dataset concurrently."""
@@ -353,9 +393,10 @@ class Planner:
         ap: AnalyticalPattern,
         datasets: List[DatasetSummary],
         magic_instructions: Dict[str, str],
+        known: Dict[str, Any],
     ) -> List[SuggestedParameter]:
         """One suggested value per operator input the AP does not already receive from
-        an upstream operator."""
+        an upstream operator. `known` values (by input name) are taken as they are."""
         logger.info(
             "Planning complete. Suggesting parameters for AP instantiation",
             ap_id=str(ap.root.id),
@@ -377,6 +418,13 @@ class Planner:
                 parameters.extend(_instruction_parameters(
                     ports, instruction, operator_id, operator_name))
             else:
+                parameters.extend(
+                    SuggestedParameter(**port.model_dump(), suggested_value=known[port.name],
+                                       operator_id=operator_id, operator_name=operator_name)
+                    for port in ports if port.name in known)
+                ports = [port for port in ports if port.name not in known]
+                if not ports:
+                    continue
                 parameters.extend(self.value_suggester.suggest(
                     task, ports,
                     datasets=datasets,
@@ -412,8 +460,8 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
     passes the whole node to the input of that type. New nodes go at the end, so node
     positions that mappings point at (`to['inputs']['nodes'][3]...`) stay valid.
 
-    When an input matches nodes of several datasets, the ones the matchmaker chose for
-    its steps (`chosen` dataset ids) win.
+    When an input matches nodes of several datasets, the ones the steps read (`chosen`
+    dataset ids) win. An input declared `multiple` takes all of them.
 
     Raises:
         DatasetBindingError: when a required data input matches no node, or when an
@@ -427,6 +475,18 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
             present.add(str(node.id))
             graph["nodes"].append(node.model_dump(mode="json", by_alias=True))
 
+    def wire(dataset: Dataset, node: Node, operator: Node) -> None:
+        if str(node.id) not in present:
+            add(node)
+            by_id = {str(n.id): n for n in dataset.nodes}
+            for edge in dataset.edges or []:
+                if (EdgeLabel.contained_in in edge.labels and str(edge.to) == str(node.id)
+                        and str(edge.from_) in by_id):
+                    add(by_id[str(edge.from_)])
+                    graph["edges"].append(edge.model_dump(mode="json", by_alias=True))
+        graph["edges"].append(
+            {"from": str(node.id), "to": str(operator.id), "labels": ["input"]})
+
     for operator in iter_operators(ap):
         for port in operator.properties.get("inputs", []):
             if not is_data_type(port.get("type")):
@@ -435,6 +495,10 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
                     if accepts(port["type"], node.labels)]
             if len(fits) > 1:
                 fits = [f for f in fits if str(f[0].root_id) in chosen] or fits
+            if port.get("multiple") and fits:
+                for dataset, node in fits:
+                    wire(dataset, node, operator)
+                continue
             if len(fits) != 1:
                 if not fits and not port.get("required", True):
                     continue
@@ -444,17 +508,7 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
                     operator.properties.get("name", str(operator.id)),
                     port["name"], port["type"], len(fits))
 
-            dataset, node = fits[0]
-            if str(node.id) not in present:
-                add(node)
-                by_id = {str(n.id): n for n in dataset.nodes}
-                for edge in dataset.edges or []:
-                    if (EdgeLabel.contained_in in edge.labels and str(edge.to) == str(node.id)
-                            and str(edge.from_) in by_id):
-                        add(by_id[str(edge.from_)])
-                        graph["edges"].append(edge.model_dump(mode="json", by_alias=True))
-            graph["edges"].append(
-                {"from": str(node.id), "to": str(operator.id), "labels": ["input"]})
+            wire(*fits[0], operator)
 
     return AnalyticalPattern.model_validate(graph)
 

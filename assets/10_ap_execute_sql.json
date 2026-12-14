@@ -8,7 +8,7 @@
       ],
       "properties": {
         "name": "Execute SQL",
-        "description": "Runs a SQL query on a relational database and returns its first rows.",
+        "description": "Runs a SQL query over tabular datasets and returns its first rows.",
         "process": "query",
         "publishedDate": "2026-12-10"
       }
@@ -30,9 +30,10 @@
             "required": true
           },
           {
-            "name": "db",
-            "type": "RelationalDatabase",
-            "required": true
+            "name": "sources",
+            "type": "StructuredData",
+            "required": true,
+            "multiple": true
           },
           {
             "name": "max_rows",

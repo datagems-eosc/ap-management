@@ -17,6 +17,7 @@ dependencies = [
     "agent-framework-core>=1.9.0",
     "agent-framework-ollama>=1.0.0b260521",
     "agent-framework-openai>=1.8.2",
+    "ap-management-strategy-query-source-decomposition",
     "deepdiff>=9.1.0",
     "fastapi>=0.136.3",
     "litellm>=1.87.0",
@@ -96,3 +97,4 @@ moma-domain = { url = "https://github.com/datagems-eosc/moma-management/releases
 torch = { index = "pytorch-cpu" }
 torchvision = { index = "pytorch-cpu" }
 torchaudio = { index = "pytorch-cpu" }
+ap-management-strategy-query-source-decomposition = { url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.1.1/ap_management_strategy_query_source_decomposition-0.1.1-py3-none-any.whl" }

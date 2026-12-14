@@ -1,0 +1,125 @@
+{
+  "nodes": [
+    {
+      "id": "d5000000-0000-4000-8000-000000000001",
+      "labels": [
+        "sc:Dataset"
+      ],
+      "properties": {
+        "type": "sc:Dataset",
+        "name": "Formula 1",
+        "description": "Formula 1.",
+        "status": "ready"
+      }
+    },
+    {
+      "id": "d5000000-0000-4000-8000-000000000002",
+      "labels": [
+        "CsvSet",
+        "Data"
+      ],
+      "properties": {
+        "type": "cr:FileSet",
+        "name": "relf1",
+        "contentUrl": "s3:/datasets/relf1/",
+        "delimiter": ","
+      }
+    },
+    {
+      "id": "d5000000-0000-4000-8000-000000000003",
+      "labels": [
+        "CSV",
+        "Data"
+      ],
+      "properties": {
+        "type": "cr:FileObject",
+        "name": "circuits.csv"
+      }
+    },
+    {
+      "id": "d5000000-0000-4000-8000-000000000004",
+      "labels": [
+        "ColumnCSV",
+        "Column"
+      ],
+      "properties": {
+        "type": "cr:Field",
+        "name": "circuitId",
+        "dataType": "integer",
+        "sample": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "id": "d5000000-0000-4000-8000-000000000005",
+      "labels": [
+        "ColumnCSV",
+        "Column"
+      ],
+      "properties": {
+        "type": "cr:Field",
+        "name": "name",
+        "dataType": "string",
+        "sample": [
+          "Silverstone",
+          "Monza"
+        ]
+      }
+    },
+    {
+      "id": "d5000000-0000-4000-8000-000000000006",
+      "labels": [
+        "ColumnCSV",
+        "Column"
+      ],
+      "properties": {
+        "type": "cr:Field",
+        "name": "country",
+        "dataType": "string",
+        "sample": [
+          "UK",
+          "Italy"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "d5000000-0000-4000-8000-000000000001",
+      "to": "d5000000-0000-4000-8000-000000000002",
+      "labels": [
+        "distribution"
+      ]
+    },
+    {
+      "from": "d5000000-0000-4000-8000-000000000003",
+      "to": "d5000000-0000-4000-8000-000000000002",
+      "labels": [
+        "containedIn"
+      ]
+    },
+    {
+      "from": "d5000000-0000-4000-8000-000000000004",
+      "to": "d5000000-0000-4000-8000-000000000003",
+      "labels": [
+        "source/fileObject"
+      ]
+    },
+    {
+      "from": "d5000000-0000-4000-8000-000000000005",
+      "to": "d5000000-0000-4000-8000-000000000003",
+      "labels": [
+        "source/fileObject"
+      ]
+    },
+    {
+      "from": "d5000000-0000-4000-8000-000000000006",
+      "to": "d5000000-0000-4000-8000-000000000003",
+      "labels": [
+        "source/fileObject"
+      ]
+    }
+  ]
+}

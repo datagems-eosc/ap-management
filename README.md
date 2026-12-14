@@ -100,6 +100,7 @@ Configuration is managed through environment variables (see `.env.example`):
 | `MOMA_MANAGEMENT_BASE_URL` | Base URL of the MoMa Management service | `http://moma-management:5000` | No |
 | `LLM_API_BASE` | Base URL of the LLM API (OpenAI-compatible) | – | Yes (agentic strategy) |
 | `LLM_API_MODEL` | Model identifier passed to LiteLLM | – | Yes (agentic strategy) |
+| `QUERY_LLM_MODEL` | Model that writes the query strategy's SQL over several datasets | `LLM_API_MODEL` | No |
 | `LLM_API_KEY` | API key for the LLM provider | – | No |
 | `LLM_SSL_VERIFY` | Verify TLS certificates when calling the LLM | `true` | No |
 | `CORS_ORIGINS` | Comma-separated list of allowed CORS origins | – | No |

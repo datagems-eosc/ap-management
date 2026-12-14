@@ -27,6 +27,7 @@ from ap_management.services.matchmaker.matchmaker import (
     TaskResolution,
 )
 from ap_management.services.planner import Planner, _bind_data, _composition_id
+from ap_management.services.query_strategy import QueryStrategy, merged_schema
 from ap_management.services.planner_exceptions import (
     DatasetBindingError,
     DatasetNotFoundError,
@@ -40,12 +41,26 @@ ASSETS = Path(__file__).parent.parent / "assets"
 NL_TO_SQL_AP = "0a79a9c7-76f3-4f96-be42-e6818793f182"
 RELATIONAL_DATASET = "d1000000-0000-4000-8000-000000000001"
 PDF_DATASET = "d2000000-0000-4000-8000-000000000001"
+F1_DATASET = "d5000000-0000-4000-8000-000000000001"
+MOVIES_DATASET = "d6000000-0000-4000-8000-000000000001"
+EXECUTE_SQL_AP = "0b200000-0000-4000-8000-000000000001"
+CROSS_SQL = ("SELECT c.country, COUNT(*) AS movies FROM relf1__circuits c"
+             " JOIN wikidata_movies__movie_countries m ON m.country = c.country GROUP BY c.country")
 
 INSTRUCTION = "Rewrite the given SQL query as a haiku."
 
 
 class _StubLLM:
-    """Returns a fixed magic spec, and no parameter suggestions (so defaults win)."""
+    """Returns a fixed magic spec, no parameter suggestions (so defaults win), and
+    `sql` as the query strategy's SQL."""
+
+    def __init__(self, sql=CROSS_SQL):
+        self.sql = sql
+        self.prompts: list[str] = []
+
+    def text(self, prompt, **kwargs):
+        self.prompts.append(prompt)
+        return self.sql
 
     def completion(self, messages, response_format, **kwargs):
         if response_format is MagicOperatorSpec:
@@ -77,17 +92,31 @@ class _StubMatchmaker:
             uncovered=self.uncovered + [s.role for s in magic])
 
 
-def _planner(*steps: TaskResolution, uncovered=(), catalog=None, save=False) -> Planner:
-    llm = _StubLLM()
+def _planner(*steps: TaskResolution, uncovered=(), catalog=None, save=False, llm=None,
+             query=False) -> Planner:
+    llm = llm or _StubLLM()
+    catalog = catalog or LocalAPCatalog(ASSETS)
     return Planner(
         matchmaker=_StubMatchmaker(*steps, uncovered=uncovered),
         composer=Composer(strategies=[SimpleComposition()], moma_svc=None),
-        ap_catalog=catalog or LocalAPCatalog(ASSETS),
+        ap_catalog=catalog,
         value_suggester=ValueSuggester(llm),
         dataset_catalog=LocalDatasetCatalog(ASSETS / "datasets"),
         magic_operator_builder=MagicOperatorBuilder(llm, None),
+        query_strategy=QueryStrategy(llm, catalog) if query else None,
         save_generated_aps=save,
     )
+
+
+# Two CSV datasets for the query strategy: F1 circuits and the countries of movies.
+QUERY_DATASETS = Path(__file__).parent / "query_datasets"
+
+
+def _query_planner(*steps: TaskResolution, **kwargs) -> Planner:
+    planner = _planner(*steps, query=True, **kwargs)
+    planner.dataset_catalog.catalog += [Dataset.model_validate_json(p.read_text())
+                                        for p in sorted(QUERY_DATASETS.glob("*.json"))]
+    return planner
 
 
 def _step(ap_id: str, role: str = "step") -> TaskResolution:
@@ -486,3 +515,71 @@ async def test_a_failed_save_still_returns_the_plan():
 
     assert result.ap.root.properties["name"] == "Text to SQL → Execute SQL"
     assert await catalog.find(str(result.ap.root.id)) is None
+
+
+# --- the query strategy -----------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_query_strategy_runs_one_query_over_both_datasets():
+    """No catalogued AP covers the question: one SQL query over F1 and the movies, run
+    by the catalogued Execute SQL, which takes several datasets."""
+    planner = _query_planner(uncovered=["count movies per circuit country"])
+    result = await planner.plan("movies per F1 circuit country", [F1_DATASET, MOVIES_DATASET])
+
+    assert result.verbose_plan.strategy == "query"
+    assert str(result.ap.root.id) == EXECUTE_SQL_AP
+    operator = next(iter_operators(result.ap))
+    sql = result.state[str(operator.id)]["inputs"]["sql_query"]
+    assert "relf1__circuits" in sql and "wikidata_movies__movie_countries" in sql
+    data_ids = {str(n.id) for n in result.ap.nodes if "CsvSet" in n.labels}
+    assert {(str(e.from_), str(e.to)) for e in result.ap.edges if EdgeLabel.input in e.labels} == \
+        {(i, str(operator.id)) for i in data_ids}
+    assert len(data_ids) == 2
+    assert {d.id for d in result.verbose_plan.datasets} == {F1_DATASET, MOVIES_DATASET}
+    # The prompt holds both datasets' tables with the profiler's samples.
+    assert '"relf1__circuits"' in planner.query_strategy.llm.prompts[0]
+    assert "Silverstone" in planner.query_strategy.llm.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_query_strategy_comes_after_the_catalogue():
+    llm = _StubLLM()
+    result = await _query_planner(_step(NL_TO_SQL_AP), llm=llm).plan("translate", [F1_DATASET])
+    assert result.verbose_plan.strategy == "catalogue"
+    assert llm.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_a_query_over_both_datasets_beats_a_catalogue_plan_over_one():
+    """A catalogued plan on F1 alone answers half of a question about F1 and the movies."""
+    on_f1 = TaskResolution(role="count", analytical_pattern_id=EXECUTE_SQL_AP, dataset_id=F1_DATASET)
+    result = await _query_planner(on_f1).plan("movies per circuit country", [F1_DATASET, MOVIES_DATASET])
+    assert result.verbose_plan.strategy == "query"
+
+    llm = _StubLLM("SELECT name FROM relf1__circuits")
+    result = await _query_planner(on_f1, llm=llm).plan("circuit names", [F1_DATASET, MOVIES_DATASET])
+    assert result.verbose_plan.strategy == "catalogue"
+    assert len(llm.prompts) == 1
+    # The catalogued plan reads F1 only: the input taking several datasets gets the chosen one.
+    assert [d.id for d in result.verbose_plan.datasets] == [F1_DATASET]
+
+
+@pytest.mark.asyncio
+async def test_no_query_falls_through_to_magic():
+    planner = _query_planner(_step(MAGIC_STEP_SENTINEL, "haiku it"), llm=_StubLLM("UNSUPPORTED"))
+    result = await planner.plan("haiku", [F1_DATASET], allow_magic_operator=True)
+    assert result.verbose_plan.strategy == "catalogue_with_magic"
+    with pytest.raises(NoApFoundError):
+        await planner.plan("haiku", [F1_DATASET])
+
+
+def test_merged_schema_names_tables_by_data_node():
+    """`<data node name>__<table>`; a data node whose name the operator cannot use as a
+    prefix (`enrolment-pg`) leaves its dataset out."""
+    graphs = [Dataset.model_validate_json(p.read_text())
+              for p in (ASSETS / "datasets" / "01_relational_db.json", QUERY_DATASETS / "f1.json")]
+    schema, owners = merged_schema(graphs)
+    assert set(schema) == {"relf1__circuits"}
+    assert schema["relf1__circuits"]["columns"] == ["circuitId", "name", "country"]
+    assert schema["relf1__circuits"]["samples"]["country"] == ["UK", "Italy"]
+    assert owners == {"relf1__circuits": F1_DATASET}
