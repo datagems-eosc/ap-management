@@ -1,2 +1,3 @@
-## Fixes
-- A step wired to an earlier step than the last one is refused (`422`). The last step stayed a final step next to the new one, so the plan ended in two separate answers, and a step chained after them failed with a `500` ("2 terminal operators"). Seen on "Generate multiple-choice questions on derivatives and explain them. Find websites where I can study", where Web Search read the questions instead of the explanations.
+## Features
+- The planner tries strategies in order and keeps the first that covers the whole task: catalogued APs alone, then, only if that leaves part of the task uncovered and `allow_magic_operator` is set, the same with the magic operator. Answers read from data now come before steps the LLM performs (before, magic was offered in the single pass). A question that needs magic costs one more matchmaker call.
+- `verbose_plan.strategy` says which pass produced the plan: `catalogue` or `catalogue_with_magic`. The strategy is chosen by the planner, never by the caller.
