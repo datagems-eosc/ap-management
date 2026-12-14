@@ -59,13 +59,22 @@ class _StubLLM:
 
 
 class _StubMatchmaker:
+    """Answers with the given steps. With magic off, like the real matchmaker, it cannot
+    use a magic step: that step's role comes back uncovered instead."""
+
     def __init__(self, *steps: TaskResolution, uncovered=()):
         self.steps = list(steps)
         self.uncovered = list(uncovered)
+        self.calls: list[bool] = []  # allow_magic_operator of each call
 
     async def resolve(self, task, datasets=None, *, allow_magic_operator=False, allow_web_search=False):
+        self.calls.append(allow_magic_operator)
+        magic = [s for s in self.steps if s.analytical_pattern_id == MAGIC_STEP_SENTINEL]
+        if allow_magic_operator or not magic:
+            return ProblemResolution(reasoning="stub", steps=self.steps, uncovered=self.uncovered)
         return ProblemResolution(
-            reasoning="stub", steps=self.steps, uncovered=self.uncovered)
+            reasoning="stub", steps=[s for s in self.steps if s not in magic],
+            uncovered=self.uncovered + [s.role for s in magic])
 
 
 def _planner(*steps: TaskResolution, uncovered=(), catalog=None, save=False) -> Planner:
@@ -222,6 +231,31 @@ async def test_no_steps_is_refused_even_with_magic():
     """Nothing matches: no magic step answering the whole task from the LLM's memory."""
     with pytest.raises(NoApFoundError):
         await _planner().plan("What will the weather be in Monaco tomorrow?", allow_magic_operator=True)
+
+
+@pytest.mark.asyncio
+async def test_catalogue_alone_is_tried_first_even_with_magic_allowed():
+    planner = _planner(_step(NL_TO_SQL_AP))
+    result = await planner.plan("list users", allow_magic_operator=True)
+
+    assert planner.matchmaker.calls == [False]
+    assert result.verbose_plan.strategy == "catalogue"
+
+
+@pytest.mark.asyncio
+async def test_magic_is_tried_only_when_the_catalogue_alone_leaves_a_gap():
+    planner = _planner(_step(NL_TO_SQL_AP), _step(MAGIC_STEP_SENTINEL, INSTRUCTION))
+    result = await planner.plan("translate then haiku", allow_magic_operator=True)
+
+    assert planner.matchmaker.calls == [False, True]
+    assert result.verbose_plan.strategy == "catalogue_with_magic"
+
+
+@pytest.mark.asyncio
+async def test_without_magic_the_gap_is_reported():
+    with pytest.raises(NoApFoundError) as exc:
+        await _planner(_step(NL_TO_SQL_AP), _step(MAGIC_STEP_SENTINEL, INSTRUCTION)).plan("translate then haiku")
+    assert INSTRUCTION in exc.value.reason
 
 
 @pytest.mark.asyncio

@@ -81,6 +81,10 @@ class VerbosePlan(BaseModel):
         description="The APs composed into the plan, in order, with the role of each.")
     datasets: List[DatasetRef] = []
     used_magic_operator: bool = False
+    strategy: str = Field(
+        default="catalogue",
+        description="Which planning pass produced the plan, chosen by the planner: "
+                    "`catalogue` (catalogued APs only) or `catalogue_with_magic`.")
     instantiation_parameters: List[SuggestedParameter] = Field(
         default=[],
         description="The values in `state`, one entry per input, with its type and default.")
@@ -133,7 +137,7 @@ class Planner:
         dataset_graphs = await self._fetch_datasets(dataset_ids)
         datasets = [DatasetSummary.from_dataset(d) for d in dataset_graphs]
         logger.info("Fetched datasets", kinds=[k for d in datasets for k in d.kinds])
-        steps, reasoning = await self._resolve_steps(
+        steps, reasoning, strategy = await self._resolve_steps(
             task, datasets, allow_magic_operator, allow_web_search)
 
         # Left-fold the steps into one AP. Magic steps are built on the fly; the
@@ -227,6 +231,7 @@ class Planner:
                 or [DatasetRef(id=d.id, name=d.name, kinds=d.kinds) for d in datasets],
                 used_magic_operator=bool(magic_instructions),
                 instantiation_parameters=parameters,
+                strategy=strategy,
             ),
         )
 
@@ -265,36 +270,42 @@ class Planner:
     async def _resolve_steps(
         self, task: str, datasets: List[DatasetSummary], allow_magic_operator: bool,
         allow_web_search: bool = False,
-    ) -> Tuple[List[TaskResolution], str]:
-        """Ask the matchmaker for an ordered list of AP steps, and its reasoning.
+    ) -> Tuple[List[TaskResolution], str, str]:
+        """The steps, the matchmaker's reasoning and the strategy that found them.
 
-        When it finds nothing, or leaves part of the task uncovered: `NoApFoundError`.
+        Strategies in order, the first that covers the whole task wins: catalogued APs
+        alone, then the same with the magic operator when allowed, so that answers read
+        from data come before steps the LLM performs. Alessandra's query strategy will go
+        between the two. When none covers the task: `NoApFoundError`, with the last
+        attempt's reasons.
         """
-        try:
-            ap_list = await self.matchmaker.resolve(
-                task, datasets, allow_magic_operator=allow_magic_operator,
-                allow_web_search=allow_web_search,
-            )
-        except Exception as e:
-            logger.error("Matchmaker failed", error=str(e))
-            raise MatchmakerError(
-                f"Matchmaker failed to process task: {e}") from e
+        attempts = [("catalogue", False)]
+        if allow_magic_operator:
+            attempts.append(("catalogue_with_magic", True))
+        for strategy, magic in attempts:
+            try:
+                ap_list = await self.matchmaker.resolve(
+                    task, datasets, allow_magic_operator=magic,
+                    allow_web_search=allow_web_search,
+                )
+            except Exception as e:
+                logger.error("Matchmaker failed", error=str(e))
+                raise MatchmakerError(
+                    f"Matchmaker failed to process task: {e}") from e
+            if ap_list.steps and not ap_list.uncovered:
+                logger.info("Matchmaker resolved steps", strategy=strategy,
+                            step_count=len(ap_list.steps))
+                return ap_list.steps, ap_list.reasoning, strategy
+            logger.info("Strategy did not cover the task", strategy=strategy,
+                        uncovered=ap_list.uncovered, reasoning=ap_list.reasoning)
 
         # Refused rather than answered in part: the user would not know what is missing.
         # A magic step is not a fallback for an empty answer either: it would answer
         # from the LLM's memory, which the matchmaker is told never to do.
         if ap_list.uncovered:
-            logger.info("Task only partially covered",
-                        uncovered=ap_list.uncovered, reasoning=ap_list.reasoning)
             raise NoApFoundError(
                 f"{ap_list.reasoning} (not covered: {'; '.join(ap_list.uncovered)})")
-
-        if not ap_list.steps:
-            logger.info("No APs found for task", reasoning=ap_list.reasoning)
-            raise NoApFoundError(ap_list.reasoning)
-
-        logger.info("Matchmaker resolved steps", step_count=len(ap_list.steps))
-        return ap_list.steps, ap_list.reasoning
+        raise NoApFoundError(ap_list.reasoning)
 
     async def _fetch_datasets(self, dataset_ids: List[str]) -> List[Dataset]:
         """Fetch every requested dataset concurrently."""
