@@ -78,7 +78,7 @@ def test_two_columns_of_the_same_semantic_type_are_joined_as_an_identity():
     assert "relf1__circuits.country (The country in which the circuit is located)" in pair["definition"]
     assert pair["cardinality"] == "many_to_one"
     # Candidates are judged by their description, not only their name.
-    assert "Reject a candidate whose description shows it is a different thing with the same name" in pair["definition"]
+    assert "Reject a candidate whose description shows it is a different thing that happens to share the name" in pair["definition"]
     assert "select only the one that is a country name" in pair["definition"]
 
 

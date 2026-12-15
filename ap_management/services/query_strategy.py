@@ -223,11 +223,11 @@ def identity_info(schema: Dict[str, Dict[str, Any]], left: str, left_value: str,
         "description": (
             f"Determine which {right} record names the same {kind} as each {left} record: "
             f"{sides[0]} against {sides[1]}. Every candidate carries a description. Reject a "
-            f"candidate whose description shows it is a different thing with the same name (a "
-            f"region, a historical state, a constituency, an event), and when several candidates "
-            f"share the name select only the one that is a {kind}, using dates, places and "
-            f"occupations to tell records apart. The same {kind} may be written as its official "
-            "name or a common short name: accept that variant.")}}}}
+            f"candidate whose description shows it is a different thing that happens to share the "
+            f"name, and when several candidates share the name select only the one that is a "
+            f"{kind}, using the other facts in the descriptions to tell records apart. The same "
+            f"{kind} may be written in different forms (official or short name, other spelling): "
+            "accept that variant.")}}}}
 
 
 def _column_names(value: str) -> Optional[List[str]]:
