@@ -31,9 +31,9 @@
           },
           {
             "name": "sources",
-            "type": "StructuredData",
-            "required": true,
-            "multiple": true
+            "type": "array",
+            "items": "StructuredData",
+            "required": true
           },
           {
             "name": "max_rows",

@@ -14,7 +14,7 @@ from moma_management.domain.generated.nodes.node_schema import Node
 
 from ap_management.internal.data_types import accepts
 from ap_management.internal.graph_utils import (
-    is_data_type,
+    data_type,
     iter_operators,
     operator_labels,
 )
@@ -47,8 +47,8 @@ def data_input_types(operator: Node) -> FrozenSet[str]:
     label guess below.
     """
     return frozenset(
-        i["type"] for i in operator.properties.get("inputs", [])
-        if is_data_type(i.get("type")) and i.get("required", True)
+        data_type(i) for i in operator.properties.get("inputs", [])
+        if data_type(i) and i.get("required", True)
     )
 
 

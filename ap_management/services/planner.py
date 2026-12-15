@@ -20,7 +20,7 @@ from ap_management.internal.graph_utils import (
     reads_from,
     terminal_operators,
     find_terminal_operator,
-    is_data_type,
+    data_type,
     iter_operators,
     wired_input_names,
 )
@@ -445,8 +445,8 @@ def _unsatisfied_inputs(ap: AnalyticalPattern, operator: Node) -> List[OperatorP
     wired = wired_input_names(ap, str(operator.id))
     return [
         port for port in OperatorPort.from_properties(
-            operator.properties.get("inputs", []))
-        if port.name not in wired and not is_data_type(port.type)
+            [i for i in operator.properties.get("inputs", []) if not data_type(i)])
+        if port.name not in wired
     ]
 
 
@@ -461,7 +461,8 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
     positions that mappings point at (`to['inputs']['nodes'][3]...`) stay valid.
 
     When an input matches nodes of several datasets, the ones the steps read (`chosen`
-    dataset ids) win. An input declared `multiple` takes all of them.
+    dataset ids) win. A list of datasets (`type: array`, `items: <data type>`) takes all
+    of them.
 
     Raises:
         DatasetBindingError: when a required data input matches no node, or when an
@@ -489,13 +490,14 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
 
     for operator in iter_operators(ap):
         for port in operator.properties.get("inputs", []):
-            if not is_data_type(port.get("type")):
+            type_ = data_type(port)
+            if not type_:
                 continue
             fits = [(ds, node) for ds in datasets for node in ds.nodes
-                    if accepts(port["type"], node.labels)]
+                    if accepts(type_, node.labels)]
             if len(fits) > 1:
                 fits = [f for f in fits if str(f[0].root_id) in chosen] or fits
-            if port.get("multiple") and fits:
+            if port.get("type") == "array" and fits:
                 for dataset, node in fits:
                     wire(dataset, node, operator)
                 continue
@@ -506,7 +508,7 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
                 # which input gets which; no AP needs that yet.
                 raise DatasetBindingError(
                     operator.properties.get("name", str(operator.id)),
-                    port["name"], port["type"], len(fits))
+                    port["name"], type_, len(fits))
 
             wire(*fits[0], operator)
 

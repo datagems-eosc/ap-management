@@ -22,7 +22,7 @@ from moma_management.domain.dataset import Dataset
 from sqlglot import exp
 
 from ap_management.internal.data_types import accepts
-from ap_management.internal.graph_utils import iter_operators
+from ap_management.internal.graph_utils import data_type, iter_operators
 from ap_management.internal.llm import LLM
 from ap_management.services.ap_catalog.catalog import APCatalog
 from ap_management.services.dataset_catalog.catalog import ROOT_LABEL, _summarize_tables
@@ -81,7 +81,8 @@ class QueryStrategy:
             operators = list(iter_operators(ap))
             inputs = operators[0].properties.get("inputs", []) if len(operators) == 1 else []
             if (any(i.get("name") == SQL_INPUT for i in inputs)
-                    and any(i.get("multiple") and accepts(i.get("type", ""), TABULAR) for i in inputs)):
+                    and any(i.get("type") == "array" and accepts(data_type(i) or "", TABULAR)
+                            for i in inputs)):
                 return ap
         return None
 

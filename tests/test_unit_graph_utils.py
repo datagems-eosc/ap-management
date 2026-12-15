@@ -6,6 +6,7 @@ from moma_management.domain.analytical_pattern import AnalyticalPattern
 from ap_management.internal.graph_utils import (
     WIRING_KEY,
     WIRING_PARAMETER,
+    data_type,
     dataflow_inputs,
     find_entry_operator,
     find_terminal_operator,
@@ -86,3 +87,21 @@ def test_dataflow_inputs_excludes_parameter_and_data_inputs():
     operator = next(iter_operators(ap))
 
     assert [i["name"] for i in dataflow_inputs(operator)] == ["payload"]
+
+
+@pytest.mark.parametrize("port, expected", [
+    ({"type": "RelationalDatabase"}, "RelationalDatabase"),
+    ({"type": "array", "items": "StructuredData"}, "StructuredData"),  # a list of datasets
+    ({"type": "array", "items": "string"}, None),
+    ({"type": "array"}, None),
+    ({"type": "string"}, None),
+])
+def test_data_type_reads_the_items_of_a_list(port, expected):
+    assert data_type(port) == expected
+
+
+def test_a_list_of_datasets_is_not_fed_by_the_previous_step():
+    """Else Text to SQL (one output) no longer composes with Execute SQL."""
+    execute_sql = AnalyticalPattern.model_validate_json((ASSETS / "10_ap_execute_sql.json").read_text())
+    operator = next(iter_operators(execute_sql))
+    assert [i["name"] for i in dataflow_inputs(operator)] == ["sql_query"]

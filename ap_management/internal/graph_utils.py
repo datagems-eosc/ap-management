@@ -32,6 +32,16 @@ def is_data_type(type_: str | None) -> bool:
     return bool(type_) and type_ not in JSON_SCHEMA_TYPES
 
 
+def data_type(port: dict) -> str | None:
+    """The dataset type an operator input takes, or None for a plain value.
+
+    A list of datasets is `type: array` with `items: <data type>` (moma's Operator IO
+    design note, moma-management PR #16): Execute SQL's `sources`, for instance.
+    """
+    type_ = port.get("items") if port.get("type") == "array" else port.get("type")
+    return type_ if isinstance(type_, str) and is_data_type(type_) else None
+
+
 def _is_operator(node: Node) -> bool:
     return any(label.lower() == "operator" for label in node.labels)
 
@@ -56,7 +66,7 @@ def dataflow_inputs(operator: Node) -> List[dict]:
     """
     return [
         i for i in operator.properties.get("inputs", [])
-        if i.get(WIRING_KEY) != WIRING_PARAMETER and not is_data_type(i.get("type"))
+        if i.get(WIRING_KEY) != WIRING_PARAMETER and not data_type(i)
     ]
 
 
