@@ -609,6 +609,17 @@ async def test_no_query_falls_through_to_magic():
         await planner.plan("haiku", [F1_DATASET])
 
 
+@pytest.mark.asyncio
+async def test_a_partly_covered_task_on_one_dataset_goes_to_magic_not_to_a_query():
+    """"Generate questions and explain them": the catalogue generates, a magic step
+    explains. A query over the dataset would return rows and drop the explanation."""
+    llm = _StubLLM("SELECT name FROM relf1__circuits")
+    planner = _query_planner(_step(NL_TO_SQL_AP, "generate"), _step(MAGIC_STEP_SENTINEL, "explain"), llm=llm)
+    result = await planner.plan("generate and explain", [F1_DATASET], allow_magic_operator=True)
+    assert result.verbose_plan.strategy == "catalogue_with_magic"
+    assert llm.prompts == []
+
+
 def test_merged_schema_names_tables_by_data_node():
     """`<data node name>__<table>`; a data node whose name the operator cannot use as a
     prefix (`enrolment-pg`) leaves its dataset out."""

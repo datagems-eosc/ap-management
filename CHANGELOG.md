@@ -4,3 +4,4 @@
 
 ## Fixes
 - The query strategy skips an AP that is not one chain (a fan-out saved in moma) instead of failing the plan.
+- A task the catalogue covers in part on one dataset ("generate multiple-choice questions and explain them") goes to a magic step for the rest, as before the query strategy, instead of to a query that returns rows and drops the explanation.

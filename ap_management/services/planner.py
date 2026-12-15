@@ -310,7 +310,11 @@ class Planner:
         if catalogue and (not self.query_strategy or len(tabular) < 2 or len(read) > 1):
             return catalogue
 
-        if self.query_strategy and dataset_graphs:
+        # A catalogued AP that covers part of a task on one dataset leaves the rest (explain
+        # the questions it returns) to a magic step; a query over that dataset would answer
+        # only the data part and drop the rest without a word.
+        partial_on_one = bool(ap_list.steps and ap_list.uncovered) and len(tabular) < 2
+        if self.query_strategy and dataset_graphs and not partial_on_one:
             query = await self.query_strategy.plan(task, dataset_graphs)
             if query and (not catalogue or len(query.dataset_ids) > max(len(read), 1)):
                 logger.info("Query strategy resolved the task", sql=query.sql)
