@@ -44,6 +44,7 @@ PDF_DATASET = "d2000000-0000-4000-8000-000000000001"
 F1_DATASET = "d5000000-0000-4000-8000-000000000001"
 MOVIES_DATASET = "d6000000-0000-4000-8000-000000000001"
 EXECUTE_SQL_AP = "0b200000-0000-4000-8000-000000000001"
+MATCH_AND_QUERY_AP = "0b300000-0000-4000-8000-000000000001"
 CROSS_SQL = ("SELECT c.country, COUNT(*) AS movies FROM relf1__circuits c"
              " JOIN wikidata_movies__movie_countries m ON m.country = c.country GROUP BY c.country")
 
@@ -520,25 +521,60 @@ async def test_a_failed_save_still_returns_the_plan():
 # --- the query strategy -----------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_query_strategy_runs_one_query_over_both_datasets():
-    """No catalogued AP covers the question: one SQL query over F1 and the movies, run
-    by the catalogued Execute SQL, which takes several datasets."""
+async def test_query_strategy_matches_values_then_runs_one_query_over_both_datasets():
+    """No catalogued AP covers the question: one SQL query over F1 and the movies. Its
+    join between the two datasets goes through the pairs Match values makes, in the
+    catalogued Match values -> Execute SQL."""
     planner = _query_planner(uncovered=["count movies per circuit country"])
     result = await planner.plan("movies per F1 circuit country", [F1_DATASET, MOVIES_DATASET])
 
     assert result.verbose_plan.strategy == "query"
-    assert str(result.ap.root.id) == EXECUTE_SQL_AP
-    operator = next(iter_operators(result.ap))
-    sql = result.state[str(operator.id)]["inputs"]["sql_query"]
+    assert str(result.ap.root.id) == MATCH_AND_QUERY_AP
+    match_op, query_op = iter_operators(result.ap)
+    sql = result.state[str(query_op.id)]["inputs"]["sql_query"]
     assert "relf1__circuits" in sql and "wikidata_movies__movie_countries" in sql
+    assert 'match_1."left"' in sql
+    [pair] = result.state[str(match_op.id)]["inputs"]["pairs"]
+    assert (pair["left"]["table"], pair["right"]["table"]) == ("relf1__circuits", "wikidata_movies__movie_countries")
+    # `tables` comes from Match values: no suggested value for it.
+    assert "tables" not in result.state[str(query_op.id)]["inputs"]
+    # Both operators read both datasets.
     data_ids = {str(n.id) for n in result.ap.nodes if "CsvSet" in n.labels}
-    assert {(str(e.from_), str(e.to)) for e in result.ap.edges if EdgeLabel.input in e.labels} == \
-        {(i, str(operator.id)) for i in data_ids}
+    assert {(str(e.from_), str(e.to)) for e in result.ap.edges
+            if EdgeLabel.input in e.labels and str(e.from_) in data_ids} == \
+        {(i, str(op.id)) for i in data_ids for op in (match_op, query_op)}
     assert len(data_ids) == 2
     assert {d.id for d in result.verbose_plan.datasets} == {F1_DATASET, MOVIES_DATASET}
     # The prompt holds both datasets' tables with the profiler's samples.
     assert '"relf1__circuits"' in planner.query_strategy.llm.prompts[0]
     assert "Silverstone" in planner.query_strategy.llm.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_without_a_matching_ap_the_join_stays_exact():
+    """DataGEMS: Execute SQL alone in the catalogue."""
+    planner = _query_planner(uncovered=["count movies per circuit country"])
+    planner.ap_catalog.catalog[:] = [ap for ap in planner.ap_catalog.catalog
+                                     if str(ap.root.id) != MATCH_AND_QUERY_AP]
+    result = await planner.plan("movies per F1 circuit country", [F1_DATASET, MOVIES_DATASET])
+
+    assert str(result.ap.root.id) == EXECUTE_SQL_AP
+    operator = next(iter_operators(result.ap))
+    sql = result.state[str(operator.id)]["inputs"]["sql_query"]
+    assert "m.country = c.country" in sql and "match_" not in sql
+
+
+@pytest.mark.asyncio
+async def test_a_fan_out_in_the_catalogue_does_not_stop_the_query_strategy():
+    """A fan-out anyone saved in moma must not fail every plan over two datasets."""
+    planner = _query_planner(uncovered=["count movies per circuit country"])
+    fan_out = AnalyticalPattern.model_validate_json((ASSETS / "06_ap_two_op_chain.json").read_text())
+    fan_out.edges = [e for e in fan_out.edges if EdgeLabel.follows not in e.labels]
+    planner.ap_catalog.catalog.insert(0, fan_out)
+
+    result = await planner.plan("movies per F1 circuit country", [F1_DATASET, MOVIES_DATASET])
+
+    assert str(result.ap.root.id) == MATCH_AND_QUERY_AP
 
 
 @pytest.mark.asyncio

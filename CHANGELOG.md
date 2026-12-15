@@ -1,4 +1,6 @@
 ## Features
-- New query strategy, between the catalogue and magic: when no catalogued AP covers a question over several tabular datasets, the planner merges their schemas (tables named `<dataset>__<table>`, from the moma metadata) and has the LLM write one SQL query over them, run by the Execute SQL AP found in the catalogue. The order is now catalogue → query → catalogue with magic. A catalogue plan that reads only one of several tabular datasets loses to a query plan that reads more of them. `verbose_plan.strategy` can now be `query`.
-- `QUERY_LLM_MODEL` sets the model that writes the query (default: `LLM_API_MODEL`). Cross-dataset SQL needs a strong model.
-- An operator input can take a list of datasets: `type: array` with `items: <data type>` (the form of moma's Operator IO design note, moma-management PR #16). The planner wires every fitting dataset to it, and the step does not count it as a dataflow input. Execute SQL's `sources` is `items: StructuredData`. Needs AP Executor v1.13.0.
+- The query strategy matches values across datasets. Datasets share no keys, and they write the same thing differently ("USA" and "United States"; F1's "China" is not Wikidata's historical "China" but "People's Republic of China"). When the catalogue holds a Match values → Execute SQL AP, each join between two datasets in the query is rewritten to go through a mapping table, and the plan is that AP: Match values (an LLM step at run time) makes the tables from the `pairs` the planner writes, and Execute SQL joins through them. The right side of a join is matched by row (its `*_rownum` column), so two people with the same name stay apart. Without that AP in the catalogue, the join stays exact as before.
+- The matchmaker no longer shows APs that take `pairs`: only the query strategy can fill them.
+
+## Fixes
+- The query strategy skips an AP that is not one chain (a fan-out saved in moma) instead of failing the plan.

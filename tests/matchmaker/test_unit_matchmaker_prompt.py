@@ -106,6 +106,16 @@ async def test_an_ap_that_is_not_one_chain_is_left_out_not_fatal():
     assert [s.id for s in summaries] == [str(catalog._aps[1].root.id)]
 
 
+@pytest.mark.asyncio
+async def test_an_ap_only_the_query_strategy_can_fill_is_not_shown():
+    """Match values → Execute SQL needs `pairs` only the query strategy's rewrite makes."""
+    catalog = _StubCatalog("11_ap_match_and_query.json", "10_ap_execute_sql.json")
+
+    summaries = await _run_search(catalog, datasets=[])
+
+    assert [s.id for s in summaries] == [str(catalog._aps[1].root.id)]
+
+
 class _StubCatalog:
     def __init__(self, *files: str):
         self._aps = [AnalyticalPattern.model_validate_json((ASSETS / f).read_text())

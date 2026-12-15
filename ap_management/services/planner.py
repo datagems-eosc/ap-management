@@ -314,11 +314,12 @@ class Planner:
             query = await self.query_strategy.plan(task, dataset_graphs)
             if query and (not catalogue or len(query.dataset_ids) > max(len(read), 1)):
                 logger.info("Query strategy resolved the task", sql=query.sql)
+                role = ("Match the values the datasets share, then run one SQL query over them"
+                        if query.pairs else "Run one SQL query over the datasets")
+                inputs = {"sql_query": query.sql, **({"pairs": query.pairs} if query.pairs else {})}
                 return _Resolution(
-                    [TaskResolution(role="Run one SQL query over the datasets",
-                                    analytical_pattern_id=query.ap_id)],
-                    query.reasoning, "query",
-                    inputs={"sql_query": query.sql}, dataset_ids=set(query.dataset_ids))
+                    [TaskResolution(role=role, analytical_pattern_id=query.ap_id)],
+                    query.reasoning, "query", inputs=inputs, dataset_ids=set(query.dataset_ids))
         if catalogue:
             return catalogue
 
