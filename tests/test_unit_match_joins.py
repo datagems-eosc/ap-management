@@ -78,7 +78,8 @@ def test_two_columns_of_the_same_semantic_type_are_joined_as_an_identity():
     assert "relf1__circuits.country (The country in which the circuit is located)" in pair["definition"]
     assert pair["cardinality"] == "many_to_one"
     # Candidates are judged by their description, not only their name.
-    assert "Reject a candidate whose description shows it is not itself a country name" in pair["definition"]
+    assert "Reject a candidate whose description shows it is a different thing with the same name" in pair["definition"]
+    assert "select only the one that is a country name" in pair["definition"]
 
 
 @pytest.mark.parametrize("sql", [
@@ -121,12 +122,40 @@ def test_a_column_inside_casts_is_still_that_column(left, right):
     assert "Relationship type: identity" in pair["definition"]
 
 
-def test_a_concatenation_has_no_label():
-    _, [pair] = match_joins(
-        "SELECT 1 FROM movies__people AS p JOIN relf1__drivers AS d ON p.name = d.forename || ' ' || d.surname", {
-            **SCHEMA, "movies__people": {"columns": ["name"], "semantic_types": {"name": "person name"}}})
+PEOPLE = {
+    **SCHEMA,
+    "movies__people": {"columns": ["name"], "semantic_types": {"name": "person name"}},
+    "relf1__drivers": {"columns": ["forename", "surname", "dob"],
+                       "semantic_types": {"forename": "person name", "surname": "person name", "dob": "date"}},
+}
+PERSON_JOIN = "SELECT 1 FROM movies__people AS p JOIN relf1__drivers AS d ON p.name = {}"
 
-    assert "Relationship type: association" in pair["definition"]
+
+@pytest.mark.parametrize("side", [
+    "d.forename || ' ' || d.surname",
+    "CONCAT(d.forename, ' ', d.surname)",
+    "CAST((d.\"forename\" || ' ' || d.\"surname\") AS TEXT)",
+])
+def test_a_concatenation_of_columns_of_one_type_has_that_type(side):
+    _, [pair] = match_joins(PERSON_JOIN.format(side), PEOPLE)
+
+    assert "Relationship type: identity" in pair["definition"]
+    assert "relf1__drivers.forename + surname" in pair["definition"]
+    assert pair["cardinality"] == "many_to_one"
+
+
+@pytest.mark.parametrize("side, schema", [
+    # No labels at all.
+    ("d.forename || ' ' || d.surname", SCHEMA),
+    # Two columns of different types make no single type.
+    ("d.forename || ' ' || d.dob", PEOPLE),
+    # A function of the columns is not a name any more.
+    ("COALESCE(d.forename, d.surname)", PEOPLE),
+])
+def test_a_concatenation_without_one_shared_type_stays_an_association(side, schema):
+    _, [pair] = match_joins(PERSON_JOIN.format(side), schema)
+
+    assert "Relationship type: association" in pair["definition"] and "cardinality" not in pair
 
 
 # SQL the real query writer gave (two models, six cross-dataset questions, four runs each; the
@@ -141,6 +170,13 @@ def _columns(value: str) -> set[str]:
     return {c.name for c in sqlglot.parse_one(value, read="postgres").find_all(exp.Column)}
 
 
+def _is_person_join(pair) -> bool:
+    """drivers' forename and surname (together) against people's name."""
+    sides = {(pair[k]["table"], frozenset(_columns(pair[k]["value"]))) for k in ("left", "right")}
+    return sides == {("relf1__drivers", frozenset({"forename", "surname"})),
+                     ("wikidata_movies__people", frozenset({"name"}))}
+
+
 def _is_country_join(pair) -> bool:
     return (pair["left"]["table"], _columns(pair["left"]["value"])) in (
         ("relf1__circuits", {"country"}), ("wikidata_movies__countries", {"name"})) and (
@@ -149,15 +185,15 @@ def _is_country_join(pair) -> bool:
 
 
 @pytest.mark.parametrize("sql", WRITER_SQL)
-def test_a_country_join_is_an_identity_whatever_shape_the_writer_gives_it(sql):
+def test_a_country_or_person_join_is_an_identity_whatever_shape_the_writer_gives_it(sql):
     _, pairs = match_joins(sql, REAL_SCHEMA)
 
     for pair in pairs:
-        if _is_country_join(pair):
+        if _is_country_join(pair) or _is_person_join(pair):
             assert "Relationship type: identity" in pair["definition"], pair
             assert pair["cardinality"] == "many_to_one"
         else:
-            # A nationality is not a country name; a concatenation has no single label (today).
+            # A nationality is not a country name.
             assert "Relationship type: association" in pair["definition"], pair
             assert "cardinality" not in pair
 
@@ -167,5 +203,5 @@ def test_the_recorded_sql_covers_the_joins_that_matter():
     pairs = [p for sql in WRITER_SQL for p in match_joins(sql, REAL_SCHEMA)[1]]
 
     assert sum(_is_country_join(p) for p in pairs) >= 10
+    assert sum(_is_person_join(p) for p in pairs) >= 4
     assert any("nationality" in p["left"]["value"] + p["right"]["value"] for p in pairs)
-    assert any("forename" in p["left"]["value"] + p["right"]["value"] for p in pairs)

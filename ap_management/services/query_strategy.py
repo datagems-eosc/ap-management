@@ -196,46 +196,57 @@ def match_joins(sql: str, schema: Dict[str, Dict[str, Any]]) -> tuple[str, List[
 
 def identity_info(schema: Dict[str, Dict[str, Any]], left: str, left_value: str,
                   right: str, right_value: str) -> Optional[Dict[str, Any]]:
-    """Alessandra's `schema_info` for a join of two columns of the same semantic type
+    """Alessandra's `schema_info` for a join of two sides of the same semantic type
     ("country name" with "country name"): the edge is an identity, not an association.
 
     Only moma's labels decide it. Without them, or with two different types, or for an
     identifier (a number says nothing about what it names), the join keeps the generic
-    association wording. A side that is an expression has no label either.
+    association wording. A side made of several columns (`forename || ' ' || surname`) has
+    a type when all its columns share one.
     """
     def label(table: str, value: str, kind: str) -> Optional[str]:
-        column = _column_name(value)
+        columns = _column_names(value)
         found = {k.lower(): v for k, v in schema.get(table, {}).get(kind, {}).items()}
-        return found.get(column.lower()) if column else None
+        labels = [found.get(c.lower()) for c in columns or []]
+        if not labels or None in labels or (kind == "semantic_types" and len(set(labels)) > 1):
+            return None
+        return "; ".join(dict.fromkeys(labels)).rstrip(".")
 
     kind = label(left, left_value, "semantic_types")
     if not kind or kind != label(right, right_value, "semantic_types") or kind == "identifier":
         return None
-    sides = [f"{table}.{_column_name(value)}" + (f" ({label(table, value, 'descriptions').rstrip('.')})"
-                                                 if label(table, value, "descriptions") else "")
+    sides = [f"{table}.{' + '.join(_column_names(value))}" + (f" ({label(table, value, 'descriptions')})"
+                                                              if label(table, value, "descriptions") else "")
              for table, value in ((left, left_value), (right, right_value))]
     return {left: {"relationship_descriptions": {left_value: {
         "target": f"{right}.{right_value}", "kind": "identity",
         "description": (
             f"Determine which {right} record names the same {kind} as each {left} record: "
             f"{sides[0]} against {sides[1]}. Every candidate carries a description. Reject a "
-            f"candidate whose description shows it is not itself a {kind} (a region, a "
-            "historical state, a constituency, a person, an event), even when its name is "
-            f"identical, and when several candidates share the name select only the one that "
-            f"is a {kind}. The same {kind} may be written as its official name or a common "
-            "short name: accept that variant.")}}}}
+            f"candidate whose description shows it is a different thing with the same name (a "
+            f"region, a historical state, a constituency, an event), and when several candidates "
+            f"share the name select only the one that is a {kind}, using dates, places and "
+            f"occupations to tell records apart. The same {kind} may be written as its official "
+            "name or a common short name: accept that variant.")}}}}
 
 
-def _column_name(value: str) -> Optional[str]:
-    """The column a join side is, bare: moma knows `country`, the query writer writes
-    `"country"` or `CAST(country AS TEXT)`. None for anything else (a concatenation)."""
+def _column_names(value: str) -> Optional[List[str]]:
+    """The columns a join side is made of, bare: moma knows `country`, the query writer
+    writes `"country"`, `CAST(country AS TEXT)` or `forename || ' ' || surname`.
+    None for anything else (a function of several columns, a subquery)."""
     try:
         node = sqlglot.parse_one(value, read="postgres")
     except sqlglot.errors.ParseError:
         return None
     while isinstance(node, (exp.Cast, exp.Lower, exp.Upper, exp.Trim, exp.Paren)):
         node = node.this
-    return node.name if isinstance(node, exp.Column) else None
+    if isinstance(node, exp.Column):
+        return [node.name]
+    if isinstance(node, (exp.DPipe, exp.Concat)):
+        parts = list(node.find_all(exp.Column, bfs=False))
+        others = [n for n in node.walk() if isinstance(n, (exp.Func, exp.Subquery, exp.Select)) and not isinstance(n, (exp.Concat, exp.Cast, exp.Lower, exp.Upper, exp.Trim))]
+        return [c.name for c in parts] if parts and not others else None
+    return None
 
 
 def _column(table: str, column: str) -> exp.Column:
