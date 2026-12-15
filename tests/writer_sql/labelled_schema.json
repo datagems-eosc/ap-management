@@ -1,0 +1,491 @@
+{
+ "relf1__races": {
+  "columns": [
+   "time",
+   "round",
+   "raceId",
+   "name",
+   "circuitId",
+   "year",
+   "date",
+   "races_rownum"
+  ],
+  "semantic_types": {
+   "time": "time",
+   "round": "round number",
+   "raceId": "identifier",
+   "name": "race name",
+   "circuitId": "identifier",
+   "year": "year",
+   "date": "date",
+   "races_rownum": "identifier"
+  },
+  "descriptions": {
+   "time": "The scheduled start time of the race in HH:MM:SS format.",
+   "round": "The sequential round number of the race within the championship season.",
+   "raceId": "Unique identifier for the race, serving as the primary key for this table.",
+   "name": "The official name of the Grand Prix event.",
+   "circuitId": "Foreign key referencing the circuit where the race was held.",
+   "year": "The calendar year in which the race took place.",
+   "date": "The specific date and time when the race occurred.",
+   "races_rownum": "A unique row identifier or surrogate key for the record."
+  }
+ },
+ "relf1__circuits": {
+  "columns": [
+   "lng",
+   "lat",
+   "circuitRef",
+   "circuitId",
+   "location",
+   "name",
+   "alt",
+   "circuits_rownum",
+   "country"
+  ],
+  "semantic_types": {
+   "lng": "longitude",
+   "lat": "latitude",
+   "circuitRef": "identifier",
+   "circuitId": "identifier",
+   "location": "city name",
+   "name": "circuit name",
+   "alt": "altitude",
+   "circuits_rownum": "identifier",
+   "country": "country name"
+  },
+  "descriptions": {
+   "lng": "The geographic longitude coordinate of the circuit location.",
+   "lat": "The geographic latitude coordinate of the circuit location.",
+   "circuitRef": "A unique text-based reference code for the circuit.",
+   "circuitId": "The unique integer identifier for the circuit.",
+   "location": "The city or locality where the circuit is situated.",
+   "name": "The official name of the racing circuit.",
+   "alt": "The altitude of the circuit above sea level in meters.",
+   "circuits_rownum": "A unique row identifier for the circuit record.",
+   "country": "The country in which the circuit is located."
+  }
+ },
+ "relf1__drivers": {
+  "columns": [
+   "drivers_rownum",
+   "forename",
+   "surname",
+   "code",
+   "driverId",
+   "nationality",
+   "dob",
+   "driverRef"
+  ],
+  "semantic_types": {
+   "drivers_rownum": "identifier",
+   "forename": "person name",
+   "surname": "person name",
+   "code": "abbreviation",
+   "driverId": "identifier",
+   "nationality": "nationality",
+   "dob": "date",
+   "driverRef": "identifier"
+  },
+  "descriptions": {
+   "drivers_rownum": "A unique string identifier for each driver record in the dataset.",
+   "forename": "The first name of the Formula 1 driver.",
+   "surname": "The last name of the Formula 1 driver.",
+   "code": "The three-letter code assigned to the driver, if available.",
+   "driverId": "The unique integer ID for the driver, used as a primary key.",
+   "nationality": "The nationality of the driver.",
+   "dob": "The date of birth of the driver.",
+   "driverRef": "A short reference string for the driver, often used in URLs or external systems."
+  }
+ },
+ "relf1__qualifying": {
+  "columns": [
+   "constructorId",
+   "qualifying_rownum",
+   "raceId",
+   "number",
+   "date",
+   "driverId",
+   "qualifyId",
+   "position"
+  ],
+  "semantic_types": {
+   "constructorId": "identifier",
+   "qualifying_rownum": "identifier",
+   "raceId": "identifier",
+   "number": "car number",
+   "date": "date",
+   "driverId": "identifier",
+   "qualifyId": "identifier",
+   "position": "rank"
+  },
+  "descriptions": {
+   "constructorId": "Unique identifier for the constructor (team) associated with the qualifying entry, linking to the constructors table.",
+   "qualifying_rownum": "Unique row identifier for the qualifying record within the dataset.",
+   "raceId": "Unique identifier for the race event, linking to the races table.",
+   "number": "The racing number assigned to the driver's car for the specific race.",
+   "date": "The date and time when the qualifying session took place.",
+   "driverId": "Unique identifier for the driver, linking to the drivers table.",
+   "qualifyId": "Unique identifier for the specific qualifying result record.",
+   "position": "The finishing position of the driver in the qualifying session."
+  }
+ },
+ "relf1__constructors": {
+  "columns": [
+   "name",
+   "constructorId",
+   "nationality",
+   "constructors_rownum",
+   "constructorRef"
+  ],
+  "semantic_types": {
+   "name": "organization name",
+   "constructorId": "identifier",
+   "nationality": "nationality",
+   "constructors_rownum": "identifier",
+   "constructorRef": "slug"
+  },
+  "descriptions": {
+   "name": "The full name of the Formula 1 constructor team.",
+   "constructorId": "Unique integer identifier for the constructor, serving as the primary key for this table.",
+   "nationality": "The nationality of the constructor team.",
+   "constructors_rownum": "A unique string identifier for the row, likely used for internal referencing or external mapping.",
+   "constructorRef": "A URL-friendly or short reference code for the constructor, often used in web contexts."
+  }
+ },
+ "relf1__results": {
+  "columns": [
+   "positionOrder",
+   "statusId",
+   "constructorId",
+   "raceId",
+   "results_rownum",
+   "points",
+   "date",
+   "laps",
+   "fastestLap",
+   "rank",
+   "number",
+   "milliseconds",
+   "driverId",
+   "position",
+   "resultId",
+   "grid"
+  ],
+  "semantic_types": {
+   "positionOrder": "race position",
+   "statusId": "identifier",
+   "constructorId": "identifier",
+   "raceId": "identifier",
+   "results_rownum": "identifier",
+   "points": "points",
+   "date": "date",
+   "laps": "lap count",
+   "fastestLap": "lap number",
+   "rank": "fastest lap rank",
+   "number": "car number",
+   "milliseconds": "duration",
+   "driverId": "identifier",
+   "position": "race position",
+   "resultId": "identifier",
+   "grid": "grid position"
+  },
+  "descriptions": {
+   "positionOrder": "The final finishing position of the driver in the race, used for sorting.",
+   "statusId": "Foreign key referencing the status table, indicating the outcome of the race for this driver (e.g., Finished, Retired).",
+   "constructorId": "Foreign key referencing the constructors table, identifying the team the driver raced for.",
+   "raceId": "Foreign key referencing the races table, identifying the specific Grand Prix event.",
+   "results_rownum": "A unique row identifier for the result record.",
+   "points": "The number of championship points awarded to the driver for this race result.",
+   "date": "The date and time when the race took place.",
+   "laps": "The number of laps completed by the driver in the race.",
+   "fastestLap": "The lap number on which the driver recorded their fastest lap time.",
+   "rank": "The rank of the driver's fastest lap time relative to all other drivers in the race.",
+   "number": "The car number assigned to the driver for the race.",
+   "milliseconds": "The total race time for the driver, measured in milliseconds.",
+   "driverId": "Foreign key referencing the drivers table, identifying the specific driver.",
+   "position": "The official finishing position of the driver in the race.",
+   "resultId": "The unique primary key identifier for this specific race result record.",
+   "grid": "The starting position of the driver on the race grid."
+  }
+ },
+ "relf1__standings": {
+  "columns": [
+   "points",
+   "standings_rownum",
+   "driverId",
+   "position",
+   "raceId",
+   "driverStandingsId",
+   "wins",
+   "date"
+  ],
+  "semantic_types": {
+   "points": "score",
+   "standings_rownum": "identifier",
+   "driverId": "identifier",
+   "position": "rank",
+   "raceId": "identifier",
+   "driverStandingsId": "identifier",
+   "wins": "count",
+   "date": "date"
+  },
+  "descriptions": {
+   "points": "The number of championship points accumulated by the driver up to this race.",
+   "standings_rownum": "A unique string identifier for the specific standings record.",
+   "driverId": "The unique identifier for the driver, referencing the drivers table.",
+   "position": "The driver's position in the championship standings after this race.",
+   "raceId": "The unique identifier for the race, referencing the races table.",
+   "driverStandingsId": "The primary key for this specific driver standings record.",
+   "wins": "The total number of race wins by the driver up to this race.",
+   "date": "The date and time when the race took place."
+  }
+ },
+ "relf1__constructor_results": {
+  "columns": [
+   "raceId",
+   "constructor_results_rownum",
+   "constructorId",
+   "points",
+   "date",
+   "constructorResultsId"
+  ],
+  "semantic_types": {
+   "raceId": "identifier",
+   "constructor_results_rownum": "identifier",
+   "constructorId": "identifier",
+   "points": "points",
+   "date": "date",
+   "constructorResultsId": "identifier"
+  },
+  "descriptions": {
+   "raceId": "Unique identifier for the race, linking to the races table.",
+   "constructor_results_rownum": "Unique row identifier for the constructor result record.",
+   "constructorId": "Unique identifier for the constructor, linking to the constructors table.",
+   "points": "Number of championship points awarded to the constructor for this race.",
+   "date": "Date and time when the race took place.",
+   "constructorResultsId": "Primary key uniquely identifying each constructor result entry."
+  }
+ },
+ "relf1__constructor_standings": {
+  "columns": [
+   "position",
+   "points",
+   "wins",
+   "date",
+   "constructorId",
+   "raceId",
+   "constructor_standings_rownum",
+   "constructorStandingsId"
+  ],
+  "semantic_types": {
+   "position": "rank",
+   "points": "score",
+   "wins": "count",
+   "date": "date",
+   "constructorId": "identifier",
+   "raceId": "identifier",
+   "constructor_standings_rownum": "identifier",
+   "constructorStandingsId": "identifier"
+  },
+  "descriptions": {
+   "position": "The championship standing position of the constructor at the time of the race.",
+   "points": "The total championship points accumulated by the constructor up to this race.",
+   "wins": "The number of race victories achieved by the constructor up to this race.",
+   "date": "The date and time when the race took place, determining the snapshot of the standings.",
+   "constructorId": "Unique identifier for the constructor, referencing the constructors table.",
+   "raceId": "Unique identifier for the race, referencing the races table.",
+   "constructor_standings_rownum": "A generated unique row identifier for the constructor standings record.",
+   "constructorStandingsId": "Primary key identifier for the specific constructor standings entry."
+  }
+ },
+ "wikidata_movies__movie_genres": {
+  "columns": [
+   "movie_genres_rownum",
+   "statement_id",
+   "genre_id",
+   "movie_id"
+  ],
+  "semantic_types": {
+   "movie_genres_rownum": "identifier",
+   "statement_id": "identifier",
+   "genre_id": "identifier",
+   "movie_id": "identifier"
+  },
+  "descriptions": {
+   "movie_genres_rownum": "Unique row identifier for each entry in the movie_genres table.",
+   "statement_id": "Unique identifier for the specific Wikidata statement linking a movie to a genre.",
+   "genre_id": "Wikidata entity ID representing the genre of the movie.",
+   "movie_id": "Wikidata entity ID representing the movie associated with the genre."
+  }
+ },
+ "wikidata_movies__countries": {
+  "columns": [
+   "description",
+   "country_id",
+   "countries_rownum",
+   "name"
+  ],
+  "semantic_types": {
+   "description": "geographic description",
+   "country_id": "identifier",
+   "countries_rownum": "identifier",
+   "name": "country name"
+  },
+  "descriptions": {
+   "description": "A textual description of the country's location or political status.",
+   "country_id": "The unique Wikidata entity identifier (Q-ID) for the country.",
+   "countries_rownum": "A unique row identifier or key for the country record within this table.",
+   "name": "The official or common name of the country or region."
+  }
+ },
+ "wikidata_movies__people": {
+  "columns": [
+   "people_rownum",
+   "name",
+   "description",
+   "birth_date",
+   "person_id"
+  ],
+  "semantic_types": {
+   "people_rownum": "identifier",
+   "name": "person name",
+   "description": "occupation description",
+   "birth_date": "date",
+   "person_id": "identifier"
+  },
+  "descriptions": {
+   "people_rownum": "Unique row identifier for each person record in the table.",
+   "name": "The full name of the film industry professional.",
+   "description": "A brief text describing the person's role or profession, such as actor or director.",
+   "birth_date": "The date of birth of the person in ISO 8601 format.",
+   "person_id": "The unique Wikidata entity identifier (Q-ID) for the person."
+  }
+ },
+ "wikidata_movies__directors": {
+  "columns": [
+   "person_id",
+   "statement_id",
+   "directors_rownum",
+   "movie_id"
+  ],
+  "semantic_types": {
+   "person_id": "identifier",
+   "statement_id": "identifier",
+   "directors_rownum": "identifier",
+   "movie_id": "identifier"
+  },
+  "descriptions": {
+   "person_id": "The Wikidata entity identifier (Q-ID) for the director person.",
+   "statement_id": "The unique identifier for the specific Wikidata statement linking the movie to the director.",
+   "directors_rownum": "A unique row identifier for this specific director entry within the dataset.",
+   "movie_id": "The Wikidata entity identifier (Q-ID) for the movie associated with the director."
+  }
+ },
+ "wikidata_movies__movie_countries": {
+  "columns": [
+   "movie_id",
+   "movie_countries_rownum",
+   "country_id",
+   "statement_id"
+  ],
+  "semantic_types": {
+   "movie_id": "identifier",
+   "movie_countries_rownum": "identifier",
+   "country_id": "identifier",
+   "statement_id": "identifier"
+  },
+  "descriptions": {
+   "movie_id": "Unique Wikidata entity identifier for the movie.",
+   "movie_countries_rownum": "Unique row identifier for the movie-country association record.",
+   "country_id": "Unique Wikidata entity identifier for the country associated with the movie.",
+   "statement_id": "Unique identifier for the specific Wikidata statement linking the movie to the country."
+  }
+ },
+ "wikidata_movies__genres": {
+  "columns": [
+   "description",
+   "name",
+   "genre_id",
+   "genres_rownum"
+  ],
+  "semantic_types": {
+   "description": "genre definition",
+   "name": "genre name",
+   "genre_id": "identifier",
+   "genres_rownum": "identifier"
+  },
+  "descriptions": {
+   "description": "A textual description or definition of the film genre.",
+   "name": "The specific name of the film genre.",
+   "genre_id": "The unique Wikidata entity identifier (QID) for the genre.",
+   "genres_rownum": "A unique row identifier for the genre entry within this table."
+  }
+ },
+ "wikidata_movies__person_citizenships": {
+  "columns": [
+   "person_id",
+   "statement_id",
+   "country_id",
+   "person_citizenships_rownum"
+  ],
+  "semantic_types": {
+   "person_id": "identifier",
+   "statement_id": "identifier",
+   "country_id": "identifier",
+   "person_citizenships_rownum": "identifier"
+  },
+  "descriptions": {
+   "person_id": "Unique Wikidata identifier (Q-ID) for the person associated with the citizenship record.",
+   "statement_id": "Unique identifier for the specific Wikidata statement regarding the person's citizenship.",
+   "country_id": "Wikidata identifier (Q-ID) representing the country of citizenship.",
+   "person_citizenships_rownum": "Unique row identifier for the record within the person_citizenships table."
+  }
+ },
+ "wikidata_movies__movies": {
+  "columns": [
+   "title",
+   "movies_rownum",
+   "movie_id",
+   "release_date",
+   "duration",
+   "description"
+  ],
+  "semantic_types": {
+   "title": "movie title",
+   "movies_rownum": "identifier",
+   "movie_id": "identifier",
+   "release_date": "date",
+   "duration": "duration",
+   "description": "text"
+  },
+  "descriptions": {
+   "title": "The official title of the film.",
+   "movies_rownum": "A unique row identifier for the movie entry within this dataset.",
+   "movie_id": "The unique Wikidata entity identifier (Q-ID) for the movie.",
+   "release_date": "The initial release date of the film.",
+   "duration": "The runtime of the film in minutes.",
+   "description": "A brief summary or description of the film, often including the director and year."
+  }
+ },
+ "wikidata_movies__movie_cast": {
+  "columns": [
+   "cast_rownum",
+   "statement_id",
+   "movie_id",
+   "person_id"
+  ],
+  "semantic_types": {
+   "cast_rownum": "identifier",
+   "statement_id": "identifier",
+   "movie_id": "identifier",
+   "person_id": "identifier"
+  },
+  "descriptions": {
+   "cast_rownum": "Unique row identifier for each cast entry in the table.",
+   "statement_id": "Unique identifier for the specific Wikidata statement linking a person to a movie.",
+   "movie_id": "Wikidata entity identifier for the movie, pointing to the main movie table.",
+   "person_id": "Wikidata entity identifier for the cast member, pointing to the person table."
+  }
+ }
+}

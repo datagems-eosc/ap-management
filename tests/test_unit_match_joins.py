@@ -1,4 +1,9 @@
+import json
+from pathlib import Path
+
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from ap_management.services.query_strategy import match_joins
 
@@ -122,3 +127,45 @@ def test_a_concatenation_has_no_label():
             **SCHEMA, "movies__people": {"columns": ["name"], "semantic_types": {"name": "person name"}}})
 
     assert "Relationship type: association" in pair["definition"]
+
+
+# SQL the real query writer gave (two models, six cross-dataset questions, four runs each; the
+# last two are the shapes seen on the GRICAD cluster) over the real labelled F1 + Wikidata schema.
+# The hand-written SQL above is one tidy shape; this is what comes out in practice: quoted
+# identifiers, no aliases, casts, CONCAT, `||`.
+WRITER_SQL = json.loads((Path(__file__).parent / "writer_sql" / "writer_sql.json").read_text())
+REAL_SCHEMA = json.loads((Path(__file__).parent / "writer_sql" / "labelled_schema.json").read_text())
+
+
+def _columns(value: str) -> set[str]:
+    return {c.name for c in sqlglot.parse_one(value, read="postgres").find_all(exp.Column)}
+
+
+def _is_country_join(pair) -> bool:
+    return (pair["left"]["table"], _columns(pair["left"]["value"])) in (
+        ("relf1__circuits", {"country"}), ("wikidata_movies__countries", {"name"})) and (
+        pair["right"]["table"], _columns(pair["right"]["value"])) in (
+        ("relf1__circuits", {"country"}), ("wikidata_movies__countries", {"name"}))
+
+
+@pytest.mark.parametrize("sql", WRITER_SQL)
+def test_a_country_join_is_an_identity_whatever_shape_the_writer_gives_it(sql):
+    _, pairs = match_joins(sql, REAL_SCHEMA)
+
+    for pair in pairs:
+        if _is_country_join(pair):
+            assert "Relationship type: identity" in pair["definition"], pair
+            assert pair["cardinality"] == "many_to_one"
+        else:
+            # A nationality is not a country name; a concatenation has no single label (today).
+            assert "Relationship type: association" in pair["definition"], pair
+            assert "cardinality" not in pair
+
+
+def test_the_recorded_sql_covers_the_joins_that_matter():
+    """Not vacuous: country joins, nationality joins and concatenations are all in the list."""
+    pairs = [p for sql in WRITER_SQL for p in match_joins(sql, REAL_SCHEMA)[1]]
+
+    assert sum(_is_country_join(p) for p in pairs) >= 10
+    assert any("nationality" in p["left"]["value"] + p["right"]["value"] for p in pairs)
+    assert any("forename" in p["left"]["value"] + p["right"]["value"] for p in pairs)
