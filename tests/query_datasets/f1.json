@@ -78,6 +78,8 @@
         "type": "cr:Field",
         "name": "country",
         "dataType": "string",
+        "semanticType": "country name",
+        "description": "The country in which the circuit is located.",
         "sample": [
           "UK",
           "Italy"

@@ -629,4 +629,8 @@ def test_merged_schema_names_tables_by_data_node():
     assert set(schema) == {"relf1__circuits"}
     assert schema["relf1__circuits"]["columns"] == ["circuitId", "name", "country"]
     assert schema["relf1__circuits"]["samples"]["country"] == ["UK", "Italy"]
+    # moma's `semanticType` and `description` reach the schema the joins are worded from; a
+    # column without them (circuitId) has no entry.
+    assert schema["relf1__circuits"]["semantic_types"] == {"country": "country name"}
+    assert schema["relf1__circuits"]["descriptions"] == {"country": "The country in which the circuit is located."}
     assert owners == {"relf1__circuits": F1_DATASET}

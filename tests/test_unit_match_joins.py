@@ -49,3 +49,48 @@ def test_an_expression_side_without_a_row_key_is_matched_by_value():
 ])
 def test_other_joins_are_left_as_written(sql):
     assert match_joins(sql, SCHEMA) == (sql, [])
+
+
+LABELLED = {
+    "relf1__circuits": {"columns": ["circuitId", "country", "circuits_rownum"],
+                        "semantic_types": {"circuitId": "identifier", "country": "country name"},
+                        "descriptions": {"country": "The country in which the circuit is located."}},
+    "relf1__drivers": {"columns": ["driverId", "nationality"],
+                       "semantic_types": {"nationality": "nationality"}},
+    "movies__countries": {"columns": ["country_id", "name", "countries_rownum"],
+                          "semantic_types": {"name": "country name"},
+                          "descriptions": {"name": "The official name of the country."}},
+}
+
+
+def test_two_columns_of_the_same_semantic_type_are_joined_as_an_identity():
+    _, [pair] = match_joins(
+        "SELECT w.name FROM relf1__circuits c JOIN movies__countries w ON c.country = w.name", LABELLED)
+
+    assert "Relationship type: identity" in pair["definition"]
+    assert "Assess entity identity only" in pair["definition"]
+    assert "does not require a venue name" not in pair["definition"]  # the association wording
+    assert "relf1__circuits.country (The country in which the circuit is located)" in pair["definition"]
+    assert pair["cardinality"] == "many_to_one"
+    # Candidates are judged by their description, not only their name.
+    assert "Reject a candidate whose description shows it is not itself a country name" in pair["definition"]
+
+
+@pytest.mark.parametrize("sql", [
+    # A nationality is not a country name: loose association, as before.
+    "SELECT 1 FROM relf1__drivers d JOIN movies__countries w ON d.nationality = w.name",
+    # An identifier says nothing about what it names.
+    "SELECT 1 FROM relf1__circuits c JOIN movies__countries w ON c.circuitId = w.country_id",
+])
+def test_without_a_shared_semantic_type_the_join_stays_an_association(sql):
+    _, [pair] = match_joins(sql, LABELLED)
+
+    assert "Relationship type: association" in pair["definition"]
+    assert "cardinality" not in pair
+
+
+def test_a_dataset_without_labels_is_joined_as_before():
+    _, [pair] = match_joins(
+        "SELECT 1 FROM relf1__circuits c JOIN movies__countries w ON c.country = w.name", SCHEMA)
+
+    assert "Relationship type: association" in pair["definition"] and "cardinality" not in pair

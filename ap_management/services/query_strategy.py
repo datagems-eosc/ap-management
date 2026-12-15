@@ -162,6 +162,8 @@ def match_joins(sql: str, schema: Dict[str, Dict[str, Any]]) -> tuple[str, List[
                     None, _dataset(tables[right].name)):
                 continue
             name = f"match_{len(pairs) + 1}"
+            info = identity_info(schema, tables[left].name, _unqualified(l_side),
+                                 tables[right].name, _unqualified(r_side))
             keys = [c for c in schema.get(tables[right].name, {}).get("columns", [])
                     if c.lower().endswith("_rownum")]
             key = keys[0] if len(keys) == 1 else None
@@ -171,7 +173,10 @@ def match_joins(sql: str, schema: Dict[str, Dict[str, Any]]) -> tuple[str, List[
                 "right": {"table": tables[right].name, "value": _unqualified(r_side), "key": key},
                 "definition": join_match_definition(tables[left], tables[right], exp.EQ(
                     this=exp.column(_unqualified(l_side), table=left),
-                    expression=exp.column(_unqualified(r_side), table=right))),
+                    expression=exp.column(_unqualified(r_side), table=right)), info),
+                # Identity: a value naming several rows is ambiguous, reported rather than
+                # joined. Two values may name one row (two spellings of a country).
+                **({"cardinality": "many_to_one"} if info else {}),
             })
             rewritten.append(exp.Join(
                 this=exp.to_table(name), side=join.args.get("side"),
@@ -187,6 +192,37 @@ def match_joins(sql: str, schema: Dict[str, Dict[str, Any]]) -> tuple[str, List[
         return sql, []
     tree.set("joins", rewritten)
     return tree.sql(dialect="postgres"), pairs
+
+
+def identity_info(schema: Dict[str, Dict[str, Any]], left: str, left_value: str,
+                  right: str, right_value: str) -> Optional[Dict[str, Any]]:
+    """Alessandra's `schema_info` for a join of two columns of the same semantic type
+    ("country name" with "country name"): the edge is an identity, not an association.
+
+    Only moma's labels decide it. Without them, or with two different types, or for an
+    identifier (a number says nothing about what it names), the join keeps the generic
+    association wording. A side that is an expression has no label either.
+    """
+    def label(table: str, column: str, kind: str) -> Optional[str]:
+        found = {k.lower(): v for k, v in schema.get(table, {}).get(kind, {}).items()}
+        return found.get(column.lower())
+
+    kind = label(left, left_value, "semantic_types")
+    if not kind or kind != label(right, right_value, "semantic_types") or kind == "identifier":
+        return None
+    sides = [f"{table}.{value}" + (f" ({label(table, value, 'descriptions').rstrip('.')})"
+                                   if label(table, value, "descriptions") else "")
+             for table, value in ((left, left_value), (right, right_value))]
+    return {left: {"relationship_descriptions": {left_value: {
+        "target": f"{right}.{right_value}", "kind": "identity",
+        "description": (
+            f"Determine which {right} record names the same {kind} as each {left} record: "
+            f"{sides[0]} against {sides[1]}. Every candidate carries a description. Reject a "
+            f"candidate whose description shows it is not itself a {kind} (a region, a "
+            "historical state, a constituency, a person, an event), even when its name is "
+            f"identical, and when several candidates share the name select only the one that "
+            f"is a {kind}. The same {kind} may be written as its official name or a common "
+            "short name: accept that variant.")}}}}
 
 
 def _column(table: str, column: str) -> exp.Column:
@@ -238,6 +274,8 @@ def merged_schema(datasets: List[Dataset]) -> tuple[Dict[str, Dict[str, Any]], D
                 "columns": [c.name for c in table.columns],
                 "types": {c.name: c.type for c in table.columns if c.type},
                 "samples": {c.name: c.sample for c in table.columns if c.sample},
+                "semantic_types": {c.name: c.semantic_type for c in table.columns if c.semantic_type},
+                "descriptions": {c.name: c.description for c in table.columns if c.description},
             }
             owners[name] = str(root.id)
     return schema, owners

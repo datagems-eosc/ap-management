@@ -2,7 +2,7 @@ from typing import Iterable, List, Protocol, Self
 
 from moma_management.domain.dataset import Dataset
 from moma_management.domain.generated.nodes.node_schema import Node
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # The root node label of a Dataset graph (moma_management.domain.dataset.Dataset._root_label).
 ROOT_LABEL = "sc:Dataset"
@@ -26,6 +26,10 @@ class ColumnSummary(BaseModel):
     name: str
     type: str | None = None
     sample: List[str] = []
+    # What the values are ("country name") and a sentence on the column: kept out of the
+    # planner's prompt (`exclude`), the query strategy reads them to word its joins.
+    semantic_type: str | None = Field(default=None, exclude=True)
+    description: str | None = Field(default=None, exclude=True)
 
 
 class TableSummary(BaseModel):
@@ -110,6 +114,8 @@ def _summarize_tables(ds: Dataset) -> List[TableSummary]:
                     name=(c.properties or {}).get("name", ""),
                     type=(c.properties or {}).get("dataType"),
                     sample=_sample(c),
+                    semantic_type=(c.properties or {}).get("semanticType") or None,
+                    description=(c.properties or {}).get("description") or None,
                 )
                 for c in columns[:MAX_COLUMNS_PER_TABLE]
             ],
