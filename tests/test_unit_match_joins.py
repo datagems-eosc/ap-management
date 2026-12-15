@@ -103,3 +103,22 @@ def test_a_quoted_identifier_is_found_in_moma_labels():
 
     assert "Relationship type: identity" in pair["definition"] and pair["cardinality"] == "many_to_one"
     assert "relf1__circuits.country (The country in which the circuit is located)" in pair["definition"]
+
+
+@pytest.mark.parametrize("left, right", [
+    ("CAST(c.country AS TEXT)", "CAST(w.name AS TEXT)"),
+    ("LOWER(TRIM(c.country))", "LOWER(w.name)"),
+])
+def test_a_column_inside_casts_is_still_that_column(left, right):
+    _, [pair] = match_joins(
+        f"SELECT 1 FROM relf1__circuits AS c LEFT JOIN movies__countries AS w ON {left} = {right}", LABELLED)
+
+    assert "Relationship type: identity" in pair["definition"]
+
+
+def test_a_concatenation_has_no_label():
+    _, [pair] = match_joins(
+        "SELECT 1 FROM movies__people AS p JOIN relf1__drivers AS d ON p.name = d.forename || ' ' || d.surname", {
+            **SCHEMA, "movies__people": {"columns": ["name"], "semantic_types": {"name": "person name"}}})
+
+    assert "Relationship type: association" in pair["definition"]

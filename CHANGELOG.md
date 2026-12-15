@@ -6,4 +6,4 @@
 ## Fixes
 - The query strategy skips an AP that is not one chain (a fan-out saved in moma) instead of failing the plan.
 - A task the catalogue covers in part on one dataset ("generate multiple-choice questions and explain them") goes to a magic step for the rest, as before the query strategy, instead of to a query that returns rows and drops the explanation.
-- The identity wording of a join also applies when the query writer quotes its identifiers (`c."country"`): moma's column labels were looked up with the quotes and never found, so every join kept the loose association wording.
+- The identity wording of a join also applies when the query writer quotes its identifiers (`c."country"`) or wraps a column in a cast, lower or trim (`CAST(c.country AS TEXT)`): moma's column labels were looked up with the quotes or the wrapper and never found, so every join kept the loose association wording.

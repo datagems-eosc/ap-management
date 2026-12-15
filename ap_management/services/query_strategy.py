@@ -203,16 +203,16 @@ def identity_info(schema: Dict[str, Dict[str, Any]], left: str, left_value: str,
     identifier (a number says nothing about what it names), the join keeps the generic
     association wording. A side that is an expression has no label either.
     """
-    def label(table: str, column: str, kind: str) -> Optional[str]:
-        # The query writer quotes its identifiers ("country"): moma knows the bare name.
+    def label(table: str, value: str, kind: str) -> Optional[str]:
+        column = _column_name(value)
         found = {k.lower(): v for k, v in schema.get(table, {}).get(kind, {}).items()}
-        return found.get(column.strip('"').lower())
+        return found.get(column.lower()) if column else None
 
     kind = label(left, left_value, "semantic_types")
     if not kind or kind != label(right, right_value, "semantic_types") or kind == "identifier":
         return None
-    sides = [f"{table}.{value.strip(chr(34))}" + (f" ({label(table, value, 'descriptions').rstrip('.')})"
-                                                  if label(table, value, "descriptions") else "")
+    sides = [f"{table}.{_column_name(value)}" + (f" ({label(table, value, 'descriptions').rstrip('.')})"
+                                                 if label(table, value, "descriptions") else "")
              for table, value in ((left, left_value), (right, right_value))]
     return {left: {"relationship_descriptions": {left_value: {
         "target": f"{right}.{right_value}", "kind": "identity",
@@ -224,6 +224,18 @@ def identity_info(schema: Dict[str, Dict[str, Any]], left: str, left_value: str,
             f"identical, and when several candidates share the name select only the one that "
             f"is a {kind}. The same {kind} may be written as its official name or a common "
             "short name: accept that variant.")}}}}
+
+
+def _column_name(value: str) -> Optional[str]:
+    """The column a join side is, bare: moma knows `country`, the query writer writes
+    `"country"` or `CAST(country AS TEXT)`. None for anything else (a concatenation)."""
+    try:
+        node = sqlglot.parse_one(value, read="postgres")
+    except sqlglot.errors.ParseError:
+        return None
+    while isinstance(node, (exp.Cast, exp.Lower, exp.Upper, exp.Trim, exp.Paren)):
+        node = node.this
+    return node.name if isinstance(node, exp.Column) else None
 
 
 def _column(table: str, column: str) -> exp.Column:
