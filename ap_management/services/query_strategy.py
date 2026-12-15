@@ -204,14 +204,15 @@ def identity_info(schema: Dict[str, Dict[str, Any]], left: str, left_value: str,
     association wording. A side that is an expression has no label either.
     """
     def label(table: str, column: str, kind: str) -> Optional[str]:
+        # The query writer quotes its identifiers ("country"): moma knows the bare name.
         found = {k.lower(): v for k, v in schema.get(table, {}).get(kind, {}).items()}
-        return found.get(column.lower())
+        return found.get(column.strip('"').lower())
 
     kind = label(left, left_value, "semantic_types")
     if not kind or kind != label(right, right_value, "semantic_types") or kind == "identifier":
         return None
-    sides = [f"{table}.{value}" + (f" ({label(table, value, 'descriptions').rstrip('.')})"
-                                   if label(table, value, "descriptions") else "")
+    sides = [f"{table}.{value.strip(chr(34))}" + (f" ({label(table, value, 'descriptions').rstrip('.')})"
+                                                  if label(table, value, "descriptions") else "")
              for table, value in ((left, left_value), (right, right_value))]
     return {left: {"relationship_descriptions": {left_value: {
         "target": f"{right}.{right_value}", "kind": "identity",

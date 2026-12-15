@@ -94,3 +94,12 @@ def test_a_dataset_without_labels_is_joined_as_before():
         "SELECT 1 FROM relf1__circuits c JOIN movies__countries w ON c.country = w.name", SCHEMA)
 
     assert "Relationship type: association" in pair["definition"] and "cardinality" not in pair
+
+
+def test_a_quoted_identifier_is_found_in_moma_labels():
+    """The query writer quotes every identifier (`c."country"`); moma knows `country`."""
+    _, [pair] = match_joins(
+        'SELECT 1 FROM relf1__circuits AS c LEFT JOIN movies__countries AS w ON c."country" = w."name"', LABELLED)
+
+    assert "Relationship type: identity" in pair["definition"] and pair["cardinality"] == "many_to_one"
+    assert "relf1__circuits.country (The country in which the circuit is located)" in pair["definition"]
