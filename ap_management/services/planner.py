@@ -153,15 +153,81 @@ class Planner:
         dataset_graphs = await self._fetch_datasets(dataset_ids)
         datasets = [DatasetSummary.from_dataset(d) for d in dataset_graphs]
         logger.info("Fetched datasets", kinds=[k for d in datasets for k in d.kinds])
-        resolution = await self._resolve_steps(
-            task, datasets, dataset_graphs, allow_magic_operator, allow_web_search)
+        # A pass whose steps cannot be composed into one chain gives way to the next pass
+        # (catalogue, query, catalogue with magic): two catalogued APs over two datasets
+        # may not chain, where one query over both answers. The first error is kept for
+        # when no later pass covers the task.
+        skip: Set[str] = set()
+        failure: Optional[PlannerCompositionError] = None
+        while True:
+            try:
+                resolution = await self._resolve_steps(
+                    task, datasets, dataset_graphs, allow_magic_operator, allow_web_search,
+                    skip=skip)
+            except NoApFoundError:
+                if failure:
+                    raise failure
+                raise
+            try:
+                ap, parts, magic_instructions = await self._compose(
+                    task, resolution.steps, datasets)
+                break
+            except PlannerCompositionError as e:
+                logger.info("Planning pass did not compose, trying the next one",
+                            strategy=resolution.strategy, error=str(e))
+                failure = failure or e
+                skip.add(resolution.strategy)
         steps = resolution.steps
 
-        # Left-fold the steps into one AP. Magic steps are built on the fly; the
-        # instructions they generate are collected to hand back as parameters.
+        # A new composition of catalogued APs goes to moma, so that its runs are recorded
+        # under an AP moma knows. Magic steps are written for one question: not saved.
+        if self.save_generated_aps and len(steps) > 1 and len(parts) == len(steps):
+            ap = await self._saved_composition(ap, parts)
+
+        # An AP whose operators cannot touch the caller's data would only fail later,
+        # in the executor, where the reason is much harder to see.
+        if datasets and not compatible_dataset_ids(ap, datasets):
+            raise NoCompatibleDatasetError(
+                describe_requirements(
+                    ap), [k for d in datasets for k in d.kinds]
+            )
+        ap = _bind_data(ap, dataset_graphs,
+                        {s.dataset_id for s in steps if s.dataset_id} | resolution.dataset_ids)
+        in_ap = {str(n.id) for n in ap.nodes}
+
+        parameters = self._suggest_parameters(
+            task, ap, datasets, magic_instructions, resolution.inputs)
+        state: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for p in parameters:
+            state.setdefault(p.operator_id, {"inputs": {}})[
+                "inputs"][p.name] = p.suggested_value
+
+        return PlanResult(
+            ap=ap,
+            state=state,
+            verbose_plan=VerbosePlan(
+                reasoning=resolution.reasoning,
+                steps=steps,
+                # The datasets the plan reads (or all requested, when it binds none).
+                datasets=[DatasetRef(id=d.id, name=d.name, kinds=d.kinds)
+                          for d, g in zip(datasets, dataset_graphs)
+                          if any(str(n.id) in in_ap for n in g.nodes)]
+                or [DatasetRef(id=d.id, name=d.name, kinds=d.kinds) for d in datasets],
+                used_magic_operator=bool(magic_instructions),
+                instantiation_parameters=parameters,
+                strategy=resolution.strategy,
+            ),
+        )
+
+    async def _compose(
+        self, task: str, steps: List[TaskResolution], datasets: List[DatasetSummary],
+    ) -> tuple[AnalyticalPattern, List[AnalyticalPattern], Dict[str, str]]:
+        """Left-fold the steps into one AP: the AP, the catalogued APs as fetched (the
+        composer edits the first one), and the instructions of the magic steps built on
+        the fly, to hand back as parameters. `PlannerCompositionError` when the steps do
+        not make one chain ending in one answer."""
         magic_instructions: Dict[str, str] = {}
         ap: Optional[AnalyticalPattern] = None
-        # The catalogued APs of the steps, as fetched: the composer edits the first one.
         parts: List[AnalyticalPattern] = []
 
         for step in steps:
@@ -212,46 +278,7 @@ class Planner:
                     f"Failed to compose APs: the step '{step.role}' reads from an earlier "
                     "step instead of the last one, so the plan would end in two separate "
                     "answers. Ask the parts of the question separately.")
-
-        # A new composition of catalogued APs goes to moma, so that its runs are recorded
-        # under an AP moma knows. Magic steps are written for one question: not saved.
-        if self.save_generated_aps and len(steps) > 1 and len(parts) == len(steps):
-            ap = await self._saved_composition(ap, parts)
-
-        # An AP whose operators cannot touch the caller's data would only fail later,
-        # in the executor, where the reason is much harder to see.
-        if datasets and not compatible_dataset_ids(ap, datasets):
-            raise NoCompatibleDatasetError(
-                describe_requirements(
-                    ap), [k for d in datasets for k in d.kinds]
-            )
-        ap = _bind_data(ap, dataset_graphs,
-                        {s.dataset_id for s in steps if s.dataset_id} | resolution.dataset_ids)
-        in_ap = {str(n.id) for n in ap.nodes}
-
-        parameters = self._suggest_parameters(
-            task, ap, datasets, magic_instructions, resolution.inputs)
-        state: Dict[str, Dict[str, Dict[str, Any]]] = {}
-        for p in parameters:
-            state.setdefault(p.operator_id, {"inputs": {}})[
-                "inputs"][p.name] = p.suggested_value
-
-        return PlanResult(
-            ap=ap,
-            state=state,
-            verbose_plan=VerbosePlan(
-                reasoning=resolution.reasoning,
-                steps=steps,
-                # The datasets the plan reads (or all requested, when it binds none).
-                datasets=[DatasetRef(id=d.id, name=d.name, kinds=d.kinds)
-                          for d, g in zip(datasets, dataset_graphs)
-                          if any(str(n.id) in in_ap for n in g.nodes)]
-                or [DatasetRef(id=d.id, name=d.name, kinds=d.kinds) for d in datasets],
-                used_magic_operator=bool(magic_instructions),
-                instantiation_parameters=parameters,
-                strategy=resolution.strategy,
-            ),
-        )
+        return ap, parts, magic_instructions
 
     async def _saved_composition(
         self, ap: AnalyticalPattern, parts: List[AnalyticalPattern]
@@ -288,6 +315,7 @@ class Planner:
     async def _resolve_steps(
         self, task: str, datasets: List[DatasetSummary], dataset_graphs: List[Dataset],
         allow_magic_operator: bool, allow_web_search: bool = False,
+        skip: Set[str] = frozenset(),
     ) -> _Resolution:
         """The steps of the first planning pass that covers the whole task.
 
@@ -300,10 +328,12 @@ class Planner:
         datasets may answer half of a question spanning them (circuits per country in F1,
         without the movies of Wikidata), so the query strategy is asked too, and its plan
         wins when it reads more of them.
+
+        `skip`: the passes not to return, because their steps did not compose.
         """
         ap_list = await self._match(task, datasets, False, allow_web_search)
         catalogue = None
-        if ap_list.steps and not ap_list.uncovered:
+        if ap_list.steps and not ap_list.uncovered and "catalogue" not in skip:
             catalogue = _Resolution(ap_list.steps, ap_list.reasoning, "catalogue")
         read = {s.dataset_id for s in ap_list.steps if s.dataset_id}
         tabular = [d for d in datasets if not set(TABULAR).isdisjoint(d.kinds)]
@@ -314,7 +344,7 @@ class Planner:
         # the questions it returns) to a magic step; a query over that dataset would answer
         # only the data part and drop the rest without a word.
         partial_on_one = bool(ap_list.steps and ap_list.uncovered) and len(tabular) < 2
-        if self.query_strategy and dataset_graphs and not partial_on_one:
+        if self.query_strategy and dataset_graphs and not partial_on_one and "query" not in skip:
             query = await self.query_strategy.plan(task, dataset_graphs)
             if query and (not catalogue or len(query.dataset_ids) > max(len(read), 1)):
                 logger.info("Query strategy resolved the task", sql=query.sql)
@@ -328,7 +358,7 @@ class Planner:
         if catalogue:
             return catalogue
 
-        if allow_magic_operator:
+        if allow_magic_operator and "catalogue_with_magic" not in skip:
             ap_list = await self._match(task, datasets, True, allow_web_search)
             if ap_list.steps and not ap_list.uncovered:
                 return _Resolution(ap_list.steps, ap_list.reasoning, "catalogue_with_magic")

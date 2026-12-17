@@ -15,6 +15,7 @@ from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 from ap_management.internal.graph_utils import find_entry_operator, find_terminal_operator, iter_operators
 from ap_management.services.ap_catalog.local_catalog import LocalAPCatalog
 from ap_management.services.composer import Composer, SimpleComposition
+from ap_management.services.composer.exceptions import CompositionImpossibleError
 from ap_management.services.dataset_catalog import LocalDatasetCatalog
 from ap_management.services.magic_operator import (
     INSTRUCTION_INPUT,
@@ -601,6 +602,30 @@ async def test_a_query_over_both_datasets_beats_a_catalogue_plan_over_one():
     assert len(llm.prompts) == 1
     # The catalogued plan reads F1 only: the input taking several datasets gets the chosen one.
     assert [d.id for d in result.verbose_plan.datasets] == [F1_DATASET]
+
+
+@pytest.mark.asyncio
+async def test_catalogued_steps_that_do_not_chain_give_way_to_the_query_strategy():
+    """Seen live (nationality chain, F1 + movies): the catalogue picked one AP per dataset,
+    the composer could not wire the second to the first, and the plan was a 422 although
+    one query over both datasets answers."""
+    class _NoChain:
+        async def compose(self, ap1, ap2):
+            raise CompositionImpossibleError("AP2 requires input 'question'")
+
+    on_f1 = TaskResolution(role="top nationality", analytical_pattern_id=EXECUTE_SQL_AP, dataset_id=F1_DATASET)
+    on_movies = TaskResolution(role="movies there", analytical_pattern_id=EXECUTE_SQL_AP,
+                               dataset_id=MOVIES_DATASET)
+    planner = _query_planner(on_f1, on_movies)
+    planner.composer = _NoChain()
+    result = await planner.plan("movies of the top nationality", [F1_DATASET, MOVIES_DATASET])
+    assert result.verbose_plan.strategy == "query"
+
+    # No later pass applies: the composition error, not a vaguer one.
+    planner = _planner(on_f1, on_movies)
+    planner.composer = _NoChain()
+    with pytest.raises(PlannerCompositionError, match="requires input 'question'"):
+        await planner.plan("movies of the top nationality")
 
 
 @pytest.mark.asyncio
