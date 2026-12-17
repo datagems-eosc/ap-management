@@ -522,27 +522,30 @@ async def test_a_failed_save_still_returns_the_plan():
 
 @pytest.mark.asyncio
 async def test_query_strategy_matches_values_then_runs_one_query_over_both_datasets():
-    """No catalogued AP covers the question: one SQL query over F1 and the movies. Its
-    join between the two datasets goes through the pairs Match values makes, in the
-    catalogued Match values -> Execute SQL."""
+    """No catalogued AP covers the question: one SQL query over F1 and the movies. It joins
+    the two datasets, so the plan is the catalogued Match values -> Explain SQL, which
+    matches the values and rewrites the query at run time."""
     planner = _query_planner(uncovered=["count movies per circuit country"])
     result = await planner.plan("movies per F1 circuit country", [F1_DATASET, MOVIES_DATASET])
 
     assert result.verbose_plan.strategy == "query"
     assert str(result.ap.root.id) == MATCH_AND_QUERY_AP
-    match_op, query_op = iter_operators(result.ap)
-    sql = result.state[str(query_op.id)]["inputs"]["sql_query"]
-    assert "relf1__circuits" in sql and "wikidata_movies__movie_countries" in sql
-    assert 'match_1."left"' in sql
-    [pair] = result.state[str(match_op.id)]["inputs"]["pairs"]
-    assert (pair["left"]["table"], pair["right"]["table"]) == ("relf1__circuits", "wikidata_movies__movie_countries")
-    # `tables` comes from Match values: no suggested value for it.
-    assert "tables" not in result.state[str(query_op.id)]["inputs"]
-    # Both operators read both datasets.
+    match_op, explain_op = iter_operators(result.ap)
+    inputs = result.state[str(match_op.id)]["inputs"]
+    assert "relf1__circuits" in inputs["sql_query"]
+    assert "wikidata_movies__movie_countries" in inputs["sql_query"]
+    # The query goes as written: the rewrite through the mapping tables is the operator's.
+    assert "match_" not in inputs["sql_query"]
+    # moma's labels for both datasets' tables travel; the rewrite is the operator's.
+    assert set(inputs["schema_info"]) == {"relf1__circuits", "wikidata_movies__movie_countries"}
+    assert "samples" not in inputs["schema_info"]["relf1__circuits"]
+    # `nodes` and `edges` come from Match values: no suggested value for them.
+    assert result.state.get(str(explain_op.id), {"inputs": {}})["inputs"] == {}
+    # Only Match values reads the datasets; Explain SQL reads the files it wrote.
     data_ids = {str(n.id) for n in result.ap.nodes if "CsvSet" in n.labels}
     assert {(str(e.from_), str(e.to)) for e in result.ap.edges
             if EdgeLabel.input in e.labels and str(e.from_) in data_ids} == \
-        {(i, str(op.id)) for i in data_ids for op in (match_op, query_op)}
+        {(i, str(match_op.id)) for i in data_ids}
     assert len(data_ids) == 2
     assert {d.id for d in result.verbose_plan.datasets} == {F1_DATASET, MOVIES_DATASET}
     # The prompt holds both datasets' tables with the profiler's samples.

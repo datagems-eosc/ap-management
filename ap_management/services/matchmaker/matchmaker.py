@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from ap_management.internal.dataset_compat import compatible_dataset_ids
 from ap_management.internal.graph_utils import iter_operators
 from ap_management.internal.llm import LLM
-from ap_management.services.query_strategy import takes_pairs
+from ap_management.services.query_strategy import matches_values
 from ap_management.services.dataset_catalog.catalog import DatasetSummary
 
 from ..ap_catalog.catalog import APCatalog, APSummary
@@ -104,8 +104,8 @@ class Matchmaker:
             for ap in await self.catalog.search(query):
                 if not allow_web_search and uses_web_search(ap):
                     continue
-                # Its `pairs` come from the query strategy's rewrite; a guess would fail.
-                if takes_pairs(ap):
+                # Its query comes from the query strategy; a guessed one would fail.
+                if matches_values(ap):
                     continue
                 try:
                     summary = APSummary.from_ap(ap)

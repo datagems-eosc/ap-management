@@ -7,10 +7,10 @@
         "Analytical_Pattern"
       ],
       "properties": {
-        "name": "Match values → Execute SQL",
-        "description": "Pairs the values two datasets write differently (\"USA\" and \"United States\"), then runs a SQL query joining them through those pairs. Its pairs come from the planner's query strategy.",
+        "name": "Match values → Explain SQL",
+        "description": "Pairs the values two datasets write differently (\"USA\" and \"United States\"), rewrites the query to join them through those pairs, and explains where each result row comes from, with the probability of its matches. Its query comes from the planner's query strategy.",
         "process": "query",
-        "publishedDate": "2026-12-15"
+        "publishedDate": "2026-12-17"
       }
     },
     {
@@ -21,32 +21,49 @@
       ],
       "properties": {
         "name": "Match values",
-        "description": "Pairs each value of a column in one dataset with the rows of a table in another that it refers to, with an LLM.",
+        "description": "Pairs each value of a column in one dataset with the rows of a table in another that it refers to, with an LLM, and rewrites the query to join through those pairs. Returns the AP graph that explains the rewritten query.",
         "step": 1,
         "inputs": [
           {
-            "name": "pairs",
-            "type": "array",
-            "items": "object",
+            "name": "sql_query",
+            "type": "string",
             "required": true,
-            "wiring": "parameter"
+            "description": "The query to match the values of and rewrite. Table <table> of dataset <dataset> is <dataset>__<table>."
           },
           {
             "name": "sources",
             "type": "array",
             "items": "StructuredData",
-            "required": true
+            "required": true,
+            "description": "The datasets the query reads: RelationalDatabase or CsvSet nodes."
+          },
+          {
+            "name": "schema_info",
+            "type": "object",
+            "required": false,
+            "wiring": "parameter",
+            "description": "Per table, moma's column labels (semantic_types, descriptions): two sides of one semantic type are matched as an identity."
           }
         ],
         "outputs": [
           {
-            "name": "tables",
-            "type": "object",
+            "name": "nodes",
+            "type": "array",
             "required": true
           },
           {
-            "name": "unmatched",
-            "type": "object",
+            "name": "edges",
+            "type": "array",
+            "required": true
+          },
+          {
+            "name": "sql_query",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "matches",
+            "type": "array",
             "required": true
           }
         ]
@@ -55,43 +72,39 @@
     {
       "id": "0b300000-0000-4000-8000-000000000003",
       "labels": [
-        "Execute_SQL_Operator",
+        "Provenance_SQL_Operator",
         "Operator"
       ],
       "properties": {
-        "name": "Execute SQL",
-        "description": "Runs a read-only SQL query and returns its first rows.",
+        "name": "Explain SQL",
+        "description": "Runs a SQL query with ProvSQL provenance tracking and explains where each result row comes from.",
+        "command": "query",
+        "queryType": "SELECT",
+        "type": "SQL Query",
         "step": 2,
+        "query": "",
         "inputs": [
           {
-            "name": "sql_query",
-            "type": "string",
-            "required": true
-          },
-          {
-            "name": "sources",
+            "name": "nodes",
             "type": "array",
-            "items": "StructuredData",
             "required": true
           },
           {
-            "name": "tables",
-            "type": "object",
-            "required": false
-          },
-          {
-            "name": "max_rows",
-            "type": "integer",
-            "required": false,
-            "default": 100,
-            "wiring": "parameter"
+            "name": "edges",
+            "type": "array",
+            "required": true
           }
         ],
         "outputs": [
           {
-            "name": "result",
-            "type": "object",
+            "name": "derivations",
+            "type": "array",
             "required": true
+          },
+          {
+            "name": "explanation",
+            "type": "string",
+            "required": false
           }
         ]
       }
@@ -99,11 +112,21 @@
     {
       "id": "0b300000-0000-4000-8000-000000000004",
       "labels": [
-        "ResultType",
-        "object"
+        "ResultType"
       ],
       "properties": {
-        "name": "tables"
+        "name": "graph_nodes",
+        "description": "The nodes of the AP graph Match values built: the run's CSV files and the rewritten query."
+      }
+    },
+    {
+      "id": "0b300000-0000-4000-8000-000000000005",
+      "labels": [
+        "ResultType"
+      ],
+      "properties": {
+        "name": "graph_edges",
+        "description": "The edges of that graph."
       }
     }
   ],
@@ -130,7 +153,19 @@
       ],
       "properties": {
         "mapping": {
-          "to['tables']": "from['outputs']['tables']"
+          "to['graph_nodes']": "from['outputs']['nodes']"
+        }
+      }
+    },
+    {
+      "from": "0b300000-0000-4000-8000-000000000002",
+      "to": "0b300000-0000-4000-8000-000000000005",
+      "labels": [
+        "output"
+      ],
+      "properties": {
+        "mapping": {
+          "to['graph_edges']": "from['outputs']['edges']"
         }
       }
     },
@@ -142,7 +177,19 @@
       ],
       "properties": {
         "mapping": {
-          "to['inputs']['tables']": "from['tables']"
+          "to['inputs']['nodes']": "from['graph_nodes']"
+        }
+      }
+    },
+    {
+      "from": "0b300000-0000-4000-8000-000000000005",
+      "to": "0b300000-0000-4000-8000-000000000003",
+      "labels": [
+        "input"
+      ],
+      "properties": {
+        "mapping": {
+          "to['inputs']['edges']": "from['graph_edges']"
         }
       }
     },

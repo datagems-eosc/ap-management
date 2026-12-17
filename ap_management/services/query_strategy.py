@@ -9,9 +9,11 @@ several datasets: Execute SQL on GRICAD. Without such an AP in the catalogue (Da
 the strategy does not apply.
 
 Datasets share no keys, so a join between two of them goes through a mapping table when
-the catalogue has an AP that makes one: Match values → Execute SQL. Match values pairs
-the values at run time ("USA" with the row "United States"); `match_joins` rewrites the
-query to join through its tables. Without that AP, the join stays exact.
+the catalogue has an AP that makes one: Match values → Execute SQL. Match values pairs the
+values at run time ("USA" with the row "United States"), rewrites the query to join through
+its mapping tables and hands the result on. The planner only decides that the query needs
+it (`joins_two_datasets`) and passes moma's column labels (`schema_info`). Without that AP
+in the catalogue, the join stays exact.
 
 The planner only reads metadata: names, types and the profiler's samples, never the data.
 """
@@ -21,7 +23,6 @@ from typing import Any, Dict, List, Optional
 
 import sqlglot
 import structlog
-from gateway_provenance.matching.semantic_join_pipeline import join_match_definition
 from gateway_provenance.planning.nl_to_sql import resolve_query
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
@@ -43,8 +44,8 @@ logger = structlog.get_logger(__name__)
 # The data nodes a SQL query can read, and the input the query operator takes them on.
 TABULAR = ("CsvSet", "RelationalDatabase")
 SQL_INPUT = "sql_query"
-# The input Match values takes its pairs on.
-PAIRS_INPUT = "pairs"
+# The input Match values takes moma's column labels on.
+SCHEMA_INPUT = "schema_info"
 # What the catalogue is searched with to find the query AP.
 QUERY_AP_SEARCH = "Run a SQL query over tabular datasets"
 
@@ -56,8 +57,10 @@ class QueryPlan:
     # The ids of the datasets the query reads.
     dataset_ids: List[str]
     reasoning: str
-    # What Match values pairs, one per join between two datasets (`match_joins`).
-    pairs: List[Dict[str, Any]] = field(default_factory=list)
+    # moma's column labels for the query's tables, for Match values (empty without it).
+    schema_info: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    # Whether the plan is the matching AP: the query joins two datasets.
+    matching: bool = False
 
 
 class QueryStrategy:
@@ -80,9 +83,9 @@ class QueryStrategy:
         except ValueError as e:
             logger.info("Query strategy found no query", reason=str(e))
             return None
-        matched, pairs = match_joins(sql, schema) if matching else (sql, [])
-        if pairs:
-            ap, sql = matching, matched
+        matched = bool(matching) and joins_two_datasets(sql, schema)
+        if matched:
+            ap = matching
         elif plain:
             ap = plain
         else:
@@ -92,14 +95,15 @@ class QueryStrategy:
         dataset_ids = list(dict.fromkeys(owners[t] for t in used if t in owners))
         names = {t: schema[t]["dataset"] for t in used if t in schema}
         return QueryPlan(
-            ap_id=str(ap.root.id), sql=sql, dataset_ids=dataset_ids, pairs=pairs,
+            ap_id=str(ap.root.id), sql=sql, dataset_ids=dataset_ids, matching=matched,
+            schema_info=schema_info(sql, schema) if matched else {},
             reasoning="No catalogued pattern answers the question; one SQL query over "
                       + ", ".join(sorted(set(names.values())))
-                      + (" does, its values matched first." if pairs else " does."))
+                      + (" does, its values matched first." if matched else " does."))
 
     async def _query_aps(self) -> tuple[Optional[AnalyticalPattern], Optional[AnalyticalPattern]]:
         """The catalogued APs running a query: one operator taking a `sql_query` and several
-        tabular datasets (Execute SQL), and the same after one taking `pairs` (Match values)."""
+        tabular datasets (Execute SQL), and one whose first step matches the values first."""
         plain = matching = None
         # shortcut: moma's search returns its 10 best matches; once 10 saved compositions
         # rank above these, the strategy no longer finds them (7 APs on GRICAD today).
@@ -107,19 +111,22 @@ class QueryStrategy:
             operators = list(iter_operators(ap))
             if len(operators) == 1 and _runs_query(operators[0]):
                 plain = plain or ap
-            elif len(operators) == 2 and takes_pairs(ap):
+            elif matches_values(ap):
                 matching = matching or ap
         return plain, matching
 
 
-def takes_pairs(ap: AnalyticalPattern) -> bool:
-    """Match values → a query: an AP only this strategy can fill (its `pairs`)."""
+def matches_values(ap: AnalyticalPattern) -> bool:
+    """An AP whose first step is Match values: it takes the query the strategy writes and
+    moma's column labels, matches the values and rewrites the query itself, so only this
+    strategy can fill it (the matchmaker never offers it)."""
     try:
         entry, terminal = find_entry_operator(ap), find_terminal_operator(ap)
     except (ValueError, IndexError):  # a fan-out, or no operator: not this AP
         return False
-    return _runs_query(terminal) and any(
-        i.get("name") == PAIRS_INPUT for i in entry.properties.get("inputs", []))
+    inputs = entry.properties.get("inputs", [])
+    return (entry is not terminal and _runs_query(entry)
+            and any(i.get("name") == SCHEMA_INPUT for i in inputs))
 
 
 def _runs_query(operator) -> bool:
@@ -129,146 +136,40 @@ def _runs_query(operator) -> bool:
                     for i in inputs))
 
 
-def match_joins(sql: str, schema: Dict[str, Dict[str, Any]]) -> tuple[str, List[Dict[str, Any]]]:
-    """The query with each join between two datasets routed through a mapping table, and
-    the pairs Match values makes those tables from.
+def joins_two_datasets(sql: str, schema: Dict[str, Dict[str, Any]]) -> bool:
+    """Whether the query joins tables of two different datasets, which is what Match values
+    matches. A join inside one dataset goes on its own keys, exactly.
 
-    ``a JOIN b ON a.x = b.y``, a and b of different datasets, becomes
-    ``a JOIN match_1 ON CAST(a.x AS VARCHAR) = match_1."left"
-    JOIN b ON CAST(b.<key> AS VARCHAR) = match_1."right_key"``, <key> being b's row number
-    column (``*_rownum``): rows, not values, so that two people of the same name stay apart.
-    Without one, ``CAST(b.y AS VARCHAR) = match_1."right"``. A side may be any expression
-    over one table (``d.forename || ' ' || d.surname``). Other shapes (an equality in
-    WHERE, unqualified columns, under an OR) keep their exact join.
+    Only the tables the query names are read (``<dataset>__<table>``): which join needs a
+    mapping table, and how the query is rewritten to go through one, is Match values' own
+    (it reads the rows, the planner never does).
     """
-    tree = sqlglot.parse_one(sql, read="postgres")
-    joins = tree.args.get("joins") or []
-    source = tree.args.get("from_")
-    if not isinstance(tree, exp.Select) or source is None or not isinstance(source.this, exp.Table):
-        return sql, []
-    tables = {t.alias_or_name: t for t in [source.this, *(j.this for j in joins)]
-              if isinstance(t, exp.Table)}
-    in_scope = {source.this.alias_or_name}
-    rewritten, pairs = [], []
-    for join in joins:
-        right = join.this.alias_or_name if isinstance(join.this, exp.Table) else None
-        for eq in list(join.args["on"].find_all(exp.EQ)) if join.args.get("on") else []:
-            owners = [_owner(side) for side in (eq.this, eq.expression)]
-            if right is None or right not in owners or eq.find_ancestor(exp.Or):
-                continue
-            r_side, l_side = (eq.this, eq.expression) if owners[0] == right else (eq.expression, eq.this)
-            left = _owner(l_side)
-            if left not in in_scope or left not in tables or _dataset(tables[left].name) in (
-                    None, _dataset(tables[right].name)):
-                continue
-            name = f"match_{len(pairs) + 1}"
-            info = identity_info(schema, tables[left].name, _unqualified(l_side),
-                                 tables[right].name, _unqualified(r_side))
-            keys = [c for c in schema.get(tables[right].name, {}).get("columns", [])
-                    if c.lower().endswith("_rownum")]
-            key = keys[0] if len(keys) == 1 else None
-            pairs.append({
-                "name": name,
-                "left": {"table": tables[left].name, "value": _unqualified(l_side)},
-                "right": {"table": tables[right].name, "value": _unqualified(r_side), "key": key},
-                "definition": join_match_definition(tables[left], tables[right], exp.EQ(
-                    this=exp.column(_unqualified(l_side), table=left),
-                    expression=exp.column(_unqualified(r_side), table=right)), info),
-                # Identity: a value naming several rows is ambiguous, reported rather than
-                # joined. Two values may name one row (two spellings of a country).
-                **({"cardinality": "many_to_one"} if info else {}),
-            })
-            rewritten.append(exp.Join(
-                this=exp.to_table(name), side=join.args.get("side"),
-                on=exp.EQ(this=exp.cast(l_side.copy(), "VARCHAR"),
-                          expression=_column(name, "left"))))
-            eq.replace(exp.EQ(
-                this=exp.cast(_column(right, key) if key else r_side.copy(),
-                              "VARCHAR"),
-                expression=_column(name, "right_key" if key else "right")))
-        rewritten.append(join)
-        in_scope.add(right)
-    if not pairs:
-        return sql, []
-    tree.set("joins", rewritten)
-    return tree.sql(dialect="postgres"), pairs
-
-
-def identity_info(schema: Dict[str, Dict[str, Any]], left: str, left_value: str,
-                  right: str, right_value: str) -> Optional[Dict[str, Any]]:
-    """Alessandra's `schema_info` for a join of two sides of the same semantic type
-    ("country name" with "country name"): the edge is an identity, not an association.
-
-    Only moma's labels decide it. Without them, or with two different types, or for an
-    identifier (a number says nothing about what it names), the join keeps the generic
-    association wording. A side made of several columns (`forename || ' ' || surname`) has
-    a type when all its columns share one.
-    """
-    def label(table: str, value: str, kind: str) -> Optional[str]:
-        columns = _column_names(value)
-        found = {k.lower(): v for k, v in schema.get(table, {}).get(kind, {}).items()}
-        labels = [found.get(c.lower()) for c in columns or []]
-        if not labels or None in labels or (kind == "semantic_types" and len(set(labels)) > 1):
-            return None
-        return "; ".join(dict.fromkeys(labels)).rstrip(".")
-
-    kind = label(left, left_value, "semantic_types")
-    if not kind or kind != label(right, right_value, "semantic_types") or kind == "identifier":
-        return None
-    sides = [f"{table}.{' + '.join(_column_names(value))}" + (f" ({label(table, value, 'descriptions')})"
-                                                              if label(table, value, "descriptions") else "")
-             for table, value in ((left, left_value), (right, right_value))]
-    return {left: {"relationship_descriptions": {left_value: {
-        "target": f"{right}.{right_value}", "kind": "identity",
-        "description": (
-            f"Determine which {right} record names the same {kind} as each {left} record: "
-            f"{sides[0]} against {sides[1]}. Every candidate carries a description. Reject a "
-            f"candidate whose description shows it is a different thing that happens to share the "
-            f"name, and when several candidates share the name select only the one that is a "
-            f"{kind}, using the other facts in the descriptions to tell records apart. The same "
-            f"{kind} may be written in different forms (official or short name, other spelling): "
-            "accept that variant.")}}}}
-
-
-def _column_names(value: str) -> Optional[List[str]]:
-    """The columns a join side is made of, bare: moma knows `country`, the query writer
-    writes `"country"`, `CAST(country AS TEXT)` or `forename || ' ' || surname`.
-    None for anything else (a function of several columns, a subquery)."""
     try:
-        node = sqlglot.parse_one(value, read="postgres")
+        tree = sqlglot.parse_one(sql, read="postgres")
     except sqlglot.errors.ParseError:
-        return None
-    while isinstance(node, (exp.Cast, exp.Lower, exp.Upper, exp.Trim, exp.Paren)):
-        node = node.this
-    if isinstance(node, exp.Column):
-        return [node.name]
-    if isinstance(node, (exp.DPipe, exp.Concat)):
-        parts = list(node.find_all(exp.Column, bfs=False))
-        others = [n for n in node.walk() if isinstance(n, (exp.Func, exp.Subquery, exp.Select)) and not isinstance(n, (exp.Concat, exp.Cast, exp.Lower, exp.Upper, exp.Trim))]
-        return [c.name for c in parts] if parts and not others else None
-    return None
+        return False
+    datasets = {_dataset(t.name) for t in tree.find_all(exp.Table) if t.name in schema}
+    return len(datasets - {None}) > 1
 
 
-def _column(table: str, column: str) -> exp.Column:
-    """`match_1."left"`: quoted, `left` and `right` being keywords (and `Id` mixed case)."""
-    return exp.Column(this=exp.to_identifier(column, quoted=True), table=exp.to_identifier(table))
+def schema_info(sql: str, schema: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Alessandra's `schema_info` for the tables the query names: moma's column labels
+    (`semantic_types`, `descriptions`), which let her matching word a join of two sides of
+    one semantic type ("country name" with "country name") as an identity.
 
-
-def _owner(side: exp.Expression) -> Optional[str]:
-    """The one table alias every column of `side` is qualified with, or None."""
-    owners = {c.table for c in side.find_all(exp.Column)}
-    return owners.pop() if len(owners) == 1 and "" not in owners else None
+    Only labels travel, never samples or data: the operator reads the rows itself.
+    """
+    try:
+        tables = {t.name for t in sqlglot.parse_one(sql, read="postgres").find_all(exp.Table)}
+    except sqlglot.errors.ParseError:
+        return {}
+    return {name: {k: v for k, v in schema[name].items()
+                   if k in ("columns", "semantic_types", "descriptions") and v}
+            for name in sorted(tables & set(schema))}
 
 
 def _dataset(table: str) -> Optional[str]:
     return table.split("__", 1)[0] if "__" in table else None
-
-
-def _unqualified(side: exp.Expression) -> str:
-    side = side.copy()
-    for column in side.find_all(exp.Column):
-        column.set("table", None)
-    return side.sql(dialect="postgres")
 
 
 def merged_schema(datasets: List[Dataset]) -> tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
