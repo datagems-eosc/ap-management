@@ -629,6 +629,23 @@ async def test_catalogued_steps_that_do_not_chain_give_way_to_the_query_strategy
 
 
 @pytest.mark.asyncio
+async def test_a_catalogue_plan_that_does_not_fit_the_datasets_gives_way_to_the_query_strategy():
+    """Seen live (top 5 circuit countries, F1 + movies): the catalogue plan won over a
+    query reading as many datasets, then could not take the datasets (a 422), although
+    the query answers."""
+    on_f1 = TaskResolution(role="count", analytical_pattern_id=TEXT_TO_SQL_AP, dataset_id=F1_DATASET)
+    llm = _StubLLM("SELECT name FROM relf1__circuits")
+    result = await _query_planner(on_f1, llm=llm).plan("circuit names", [F1_DATASET, MOVIES_DATASET])
+    assert result.verbose_plan.strategy == "query"
+
+    # No later pass applies: the catalogue plan's error, not a vaguer one.
+    planner = _query_planner(on_f1)
+    planner.query_strategy = None
+    with pytest.raises(NoCompatibleDatasetError, match="Text to SQL requires RelationalDatabase"):
+        await planner.plan("circuit names", [F1_DATASET, MOVIES_DATASET])
+
+
+@pytest.mark.asyncio
 async def test_no_query_falls_through_to_magic():
     planner = _query_planner(_step(MAGIC_STEP_SENTINEL, "haiku it"), llm=_StubLLM("UNSUPPORTED"))
     result = await planner.plan("haiku", [F1_DATASET], allow_magic_operator=True)

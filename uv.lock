@@ -228,7 +228,7 @@ requires-dist = [
     { name = "agent-framework-core", specifier = ">=1.9.0" },
     { name = "agent-framework-ollama", specifier = ">=1.0.0b260521" },
     { name = "agent-framework-openai", specifier = ">=1.8.2" },
-    { name = "ap-management-strategy-query-source-decomposition", url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.1.1/ap_management_strategy_query_source_decomposition-0.1.1-py3-none-any.whl" },
+    { name = "ap-management-strategy-query-source-decomposition", url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.2.3/ap_management_strategy_query_source_decomposition-0.2.3-py3-none-any.whl" },
     { name = "deepdiff", specifier = ">=9.1.0" },
     { name = "fastapi", specifier = ">=0.136.3" },
     { name = "litellm", specifier = ">=1.87.0" },
@@ -288,14 +288,14 @@ dev = [
 
 [[package]]
 name = "ap-management-strategy-query-source-decomposition"
-version = "0.1.1"
-source = { url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.1.1/ap_management_strategy_query_source_decomposition-0.1.1-py3-none-any.whl" }
+version = "0.2.3"
+source = { url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.2.3/ap_management_strategy_query_source_decomposition-0.2.3-py3-none-any.whl" }
 dependencies = [
     { name = "requests" },
     { name = "sqlglot" },
 ]
 wheels = [
-    { url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.1.1/ap_management_strategy_query_source_decomposition-0.1.1-py3-none-any.whl", hash = "sha256:be9f8d1f317d07ff0a233709cbc45dde02da20d0146df5d641cc29264f49772b" },
+    { url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.2.3/ap_management_strategy_query_source_decomposition-0.2.3-py3-none-any.whl", hash = "sha256:fc5a21b5b0afc760e4c167ed2d6324d1f5fcb2e4e7c3096889be527afa7cb3e2" },
 ]
 
 [package.metadata]

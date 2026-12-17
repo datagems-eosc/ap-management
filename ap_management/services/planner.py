@@ -52,6 +52,7 @@ from .planner_exceptions import (
     NoApFoundError,
     NoCompatibleDatasetError,
     PlannerCompositionError,
+    PlannerError,
 )
 from .value_suggester import SuggestedParameter, ValueSuggester
 
@@ -153,12 +154,13 @@ class Planner:
         dataset_graphs = await self._fetch_datasets(dataset_ids)
         datasets = [DatasetSummary.from_dataset(d) for d in dataset_graphs]
         logger.info("Fetched datasets", kinds=[k for d in datasets for k in d.kinds])
-        # A pass whose steps cannot be composed into one chain gives way to the next pass
-        # (catalogue, query, catalogue with magic): two catalogued APs over two datasets
-        # may not chain, where one query over both answers. The first error is kept for
-        # when no later pass covers the task.
+        # A pass whose steps cannot be composed into one chain, or whose AP cannot be
+        # bound to the requested datasets, gives way to the next pass (catalogue, query,
+        # catalogue with magic): two catalogued APs over two datasets may not chain, and
+        # a one-dataset AP cannot take two, where one query over both answers. The first
+        # error is kept for when no later pass covers the task.
         skip: Set[str] = set()
-        failure: Optional[PlannerCompositionError] = None
+        failure: Optional[PlannerError] = None
         while True:
             try:
                 resolution = await self._resolve_steps(
@@ -171,9 +173,16 @@ class Planner:
             try:
                 ap, parts, magic_instructions = await self._compose(
                     task, resolution.steps, datasets)
+                chosen = ({s.dataset_id for s in resolution.steps if s.dataset_id}
+                          | resolution.dataset_ids)
+                # Bound here only to see that it binds: saving the composition below
+                # needs the AP without its data nodes.
+                _check_data(ap, datasets)
+                _bind_data(ap, dataset_graphs, chosen)
                 break
-            except PlannerCompositionError as e:
-                logger.info("Planning pass did not compose, trying the next one",
+            except (PlannerCompositionError, NoCompatibleDatasetError,
+                    DatasetBindingError) as e:
+                logger.info("Planning pass did not fit the datasets, trying the next one",
                             strategy=resolution.strategy, error=str(e))
                 failure = failure or e
                 skip.add(resolution.strategy)
@@ -184,15 +193,7 @@ class Planner:
         if self.save_generated_aps and len(steps) > 1 and len(parts) == len(steps):
             ap = await self._saved_composition(ap, parts)
 
-        # An AP whose operators cannot touch the caller's data would only fail later,
-        # in the executor, where the reason is much harder to see.
-        if datasets and not compatible_dataset_ids(ap, datasets):
-            raise NoCompatibleDatasetError(
-                describe_requirements(
-                    ap), [k for d in datasets for k in d.kinds]
-            )
-        ap = _bind_data(ap, dataset_graphs,
-                        {s.dataset_id for s in steps if s.dataset_id} | resolution.dataset_ids)
+        ap = _bind_data(ap, dataset_graphs, chosen)
         in_ap = {str(n.id) for n in ap.nodes}
 
         parameters = self._suggest_parameters(
@@ -549,6 +550,14 @@ def _bind_data(ap: AnalyticalPattern, datasets: List[Dataset],
             wire(*fits[0], operator)
 
     return AnalyticalPattern.model_validate(graph)
+
+
+def _check_data(ap: AnalyticalPattern, datasets: List[DatasetSummary]) -> None:
+    """An AP whose operators cannot touch the caller's data would only fail later, in
+    the executor, where the reason is much harder to see."""
+    if datasets and not compatible_dataset_ids(ap, datasets):
+        raise NoCompatibleDatasetError(
+            describe_requirements(ap), [k for d in datasets for k in d.kinds])
 
 
 def _composition_id(parts: List[AnalyticalPattern]) -> UUID:

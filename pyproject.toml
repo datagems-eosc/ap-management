@@ -97,4 +97,4 @@ moma-domain = { url = "https://github.com/datagems-eosc/moma-management/releases
 torch = { index = "pytorch-cpu" }
 torchvision = { index = "pytorch-cpu" }
 torchaudio = { index = "pytorch-cpu" }
-ap-management-strategy-query-source-decomposition = { url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.1.1/ap_management_strategy_query_source_decomposition-0.1.1-py3-none-any.whl" }
+ap-management-strategy-query-source-decomposition = { url = "https://github.com/LIG-DAISY-MoMa/ap-management-strategy-query-source-decomposition/releases/download/v0.2.3/ap_management_strategy_query_source_decomposition-0.2.3-py3-none-any.whl" }
