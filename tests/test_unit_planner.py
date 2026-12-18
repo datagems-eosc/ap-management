@@ -814,8 +814,21 @@ def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
     ("SELECT c.name, count(*) AS n, m.length_km FROM relf1__circuits AS c "
      "JOIN relf1__races AS r ON r.circuit_id = c.circuit_id "
      "JOIN memory__l AS m ON m.name = c.name GROUP BY c.name, m.length_km HAVING count(*) > 3",
-     "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c "
-     "JOIN relf1__races AS r ON r.circuit_id = c.circuit_id"),
+     # The groups the query keeps: only the circuits with more than 3 races.
+     "SELECT DISTINCT q.__key AS name FROM (SELECT c.name, COUNT(*) AS n, c.name AS __key "
+     "FROM relf1__circuits AS c JOIN relf1__races AS r ON r.circuit_id = c.circuit_id "
+     "GROUP BY c.name HAVING COUNT(*) > 3) AS q"),
+    # The one circuit with the most races, not all 77 (the web asks one search per value).
+    ("SELECT c.name, COUNT(*) AS races, w.length_km FROM relf1__circuits AS c "
+     "JOIN relf1__races AS r ON r.circuit_id = c.circuit_id JOIN web__l AS w ON w.name = c.name "
+     "GROUP BY c.name, w.length_km ORDER BY races DESC LIMIT 1",
+     "SELECT DISTINCT q.__key AS name FROM (SELECT c.name, COUNT(*) AS races, c.name AS __key "
+     "FROM relf1__circuits AS c JOIN relf1__races AS r ON r.circuit_id = c.circuit_id "
+     "GROUP BY c.name ORDER BY races DESC NULLS FIRST LIMIT 1) AS q"),
+    # Ordered by the memory table's own column: every value is needed.
+    ("SELECT c.name, m.length_km FROM relf1__circuits AS c JOIN memory__l AS m ON m.name = c.name "
+     "ORDER BY m.length_km DESC LIMIT 3",
+     "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c"),
     # A join to another dataset needs matching: left out, with its conditions.
     ("SELECT c.name, m.length_km FROM relf1__circuits AS c "
      "JOIN movies__countries AS k ON c.country = k.name "
@@ -843,7 +856,8 @@ def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
      "SELECT DISTINCT r.name AS name FROM relf1__races AS r"),
 ])
 def test_the_values_query_lists_the_dataset_side_of_the_memory_join(sql, expected):
-    query, column = values_query(sql, "memory__l" if "memory__l" in sql else "memory__circuit_lengths")
+    table = next(t for t in ("memory__l", "web__l", "memory__circuit_lengths") if t in sql)
+    query, column = values_query(sql, table)
     assert (query, column) == (expected, "name")
 
 

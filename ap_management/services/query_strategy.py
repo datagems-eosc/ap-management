@@ -425,6 +425,8 @@ def values_query(sql: str, table: str) -> tuple[str, str]:
     dataset = _dataset(next(iter(reads(side))))
     same = lambda node: all(_dataset(t or "") == dataset for t in reads(node))
     column = mine.name
+    if (ranked := _ranked_values(tree, own, side, dataset, column)) is not None:
+        return ranked, column
     first = tree.args["from_"].this
     query = exp.select(exp.alias_(side.copy(), column)).distinct()
     if _dataset(first.name.lower()) == dataset:
@@ -443,6 +445,41 @@ def values_query(sql: str, table: str) -> tuple[str, str]:
                           {c.table for c in side.find_all(exp.Column)})
         query = query.from_(side_table.copy())
     return query.sql(dialect="duckdb"), column
+
+
+def _ranked_values(tree: exp.Select, own: exp.Join, side: exp.Expression, dataset: str,
+                   column: str) -> Optional[str]:
+    """For a query that keeps some groups only (LIMIT, HAVING): the query itself without the
+    table `own` joins, listing the side's values of the rows it keeps (the circuit with the most
+    races, not all 77). None when that table does more than add output columns (a condition,
+    an order or a group reads it) or the query reads another dataset.
+    shortcut: the inner join to the table is dropped too, so a kept row may be one the table has
+    no row for, where the full query would have kept the next one.
+    """
+    if not (tree.args.get("limit") or tree.args.get("having")):
+        return None
+    alias = own.this.alias_or_name
+    inner = tree.copy()
+    inner.set("joins", [j for j in inner.args.get("joins") or [] if j.this.alias_or_name != alias])
+    if any(_dataset(t.name.lower()) != dataset for t in inner.find_all(exp.Table)):
+        return None
+    uses = lambda node: any(c.table == alias for c in node.find_all(exp.Column))
+    dropped = [e for e in inner.expressions if uses(e)]
+    names = {e.alias_or_name for e in dropped}
+    for key in ("where", "having", "order"):
+        node = inner.args.get(key)
+        if node is not None and (uses(node) or any(not c.table and c.name in names
+                                                    for c in node.find_all(exp.Column))):
+            return None
+    if group := inner.args.get("group"):
+        kept = [e for e in group.expressions if not uses(e)]
+        if not {c.sql() for c in side.find_all(exp.Column)} <= {e.sql() for e in kept}:
+            return None
+        group.set("expressions", kept)
+    inner.set("expressions", [e for e in inner.expressions if not uses(e)]
+              + [exp.alias_(side.copy(), "__key")])
+    return (exp.select(exp.alias_(exp.column("__key", table="q"), column)).distinct()
+            .from_(inner.subquery("q")).sql(dialect="duckdb"))
 
 
 def _runs_query(operator) -> bool:

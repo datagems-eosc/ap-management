@@ -6,4 +6,5 @@
 - Library pinned to v0.3.1: no debug prints from `build_query_plan` in the logs.
 
 ## Fixes
+- For a query that keeps some groups only (LIMIT, HAVING), the values a memory or web table is asked for are those of the rows the query keeps (the circuit with the most races, not all 77), when the table only adds output columns.
 - The values query keeps a LEFT JOIN as written and leaves out a condition on a table it does not read (regression tests added).
