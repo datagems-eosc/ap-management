@@ -24,12 +24,17 @@ built at run time with Alessandra's `llm-internal` pipeline, each row with its r
 its probability. The rules: the query reads at least one dataset table first, and each
 memory table is joined to a dataset table, so that no answer row comes from memory alone.
 
-When the catalogue has an AP that builds such a table (Ask model knowledge: it takes the
-`table` and the `values` to ask about), each memory table gets its own branch in front of
-Join sources (`add_sources`): Execute SQL lists the values of the dataset side of its join
-(`values_query`), Ask model knowledge builds one rated row per value, and Join sources
-takes the table in its `tables` input. Without that AP, or when a table gets no branch, the
-query is not used.
+With `allow_web_search`, the query may also read tables filled from web search
+(``web__<name>``), exactly like memory tables but capped at 10 values per branch.
+When both flags are on, the prompt chooses per table: stable well-known facts go to
+memory, facts that change or need a citation go to the web.
+
+When the catalogue has an AP that builds such a table (Ask model knowledge or Ask the
+web: each takes the `table` and the `values` to ask about), each source table gets its own
+branch in front of Join sources (`add_sources`): Execute SQL lists the values of the
+dataset side of its join (`values_query`), the source AP builds the table from them, and
+Join sources takes the table in its `tables` input. Without that AP, or when a table gets
+no branch, the query is not used.
 """
 import asyncio
 import json
@@ -70,13 +75,19 @@ QUERY_AP_SEARCH = "Run a SQL query over tabular datasets"
 # (Join sources reads it).
 MEMORY_PREFIX = "memory"
 MEMORY = "model memory"
+WEB_PREFIX = "web"
+WEB = "web search"
+SOURCE_PREFIXES = {MEMORY_PREFIX, WEB_PREFIX}
 # What the catalogue is searched with to find the AP that builds a table from the model's
-# memory, the inputs that tell it, and the input Join sources takes the built tables on.
-SOURCE_AP_SEARCH = "Ask the model's knowledge for a table no dataset has"
+# memory or the web, the inputs that tell it, and the input Join sources takes the built
+# tables on.
+MEMORY_SOURCE_AP_SEARCH = "Ask the model's knowledge for a table no dataset has"
+WEB_SOURCE_AP_SEARCH = "Ask the web (search results) for a table no dataset has"
 SOURCE_INPUTS = {"table", "values"}
 TABLES_INPUT = "tables"
 # The values one memory table may be asked for: Ask model knowledge refuses a longer list.
 MAX_VALUES = 200
+MAX_WEB_ROWS = 10
 
 MEMORY_PROMPT = """The question below is asked about the datasets of the schema. List the facts
 it needs that no table or column of the schema holds, as tables to fill from general
@@ -137,11 +148,13 @@ class QueryStrategy:
         self.catalog = catalog
 
     async def plan(self, task: str, datasets: List[Dataset], *,
-                   allow_model_knowledge: bool = False) -> Optional[QueryPlan]:
+                   allow_model_knowledge: bool = False,
+                   allow_web_search: bool = False) -> Optional[QueryPlan]:
         """The query answering the task and the AP to run it in, or None when the
         datasets have no tables, the catalogue has no such AP, or no query answers it.
         With `allow_model_knowledge`, the query may read tables filled from the model's
-        memory (see the module's docstring)."""
+        memory; with `allow_web_search`, tables filled from web search
+        (see the module's docstring)."""
         schema, owners = merged_schema(datasets)
         if not schema:
             return None
@@ -149,16 +162,18 @@ class QueryStrategy:
         if plain is None and matching is None:
             logger.info("Query strategy skipped: no AP runs a SQL query over several datasets")
             return None
-        # Memory tables are joined by Join sources: without it, none.
-        if allow_model_knowledge and matching:
-            schema = {**schema, **await self._memory_tables(task, schema)}
+        # Source tables are joined by Join sources: without it, none.
+        if (allow_model_knowledge or allow_web_search) and matching:
+            schema = {**schema, **await self._source_tables(
+                task, schema, allow_model_knowledge=allow_model_knowledge,
+                allow_web_search=allow_web_search)}
         try:
             sql = (await asyncio.to_thread(resolve_query, task, schema, self.llm.text))["sql"]
         except ValueError as e:
             logger.info("Query strategy found no query", reason=str(e))
             return None
-        if refusal := memory_refusal(sql):
-            logger.info("Query strategy refused a query on model memory", reason=refusal, sql=sql)
+        if refusal := source_refusal(sql):
+            logger.info("Query strategy refused a query on external sources", reason=refusal, sql=sql)
             return None
         matched = bool(matching) and joins_two_datasets(sql, schema)
         if matched:
@@ -171,78 +186,116 @@ class QueryStrategy:
         used = {t.name for t in sqlglot.parse_one(sql, read="postgres").find_all(exp.Table)}
         dataset_ids = list(dict.fromkeys(owners[t] for t in used if t in owners))
         names = {t: schema[t]["dataset"] for t in used if t in schema}
-        from_memory = sorted(t for t in used if _dataset(t) == MEMORY_PREFIX and t in schema)
-        branches = await self._branches(sql, from_memory, schema, plain) if from_memory else None
-        if from_memory and branches is None:
-            logger.info("Query strategy skipped: no branch builds its model-memory tables", sql=sql)
+        from_sources = sorted(t for t in used if _dataset(t) in SOURCE_PREFIXES and t in schema)
+        branches = await self._branches(sql, from_sources, schema, plain) if from_sources else None
+        if from_sources and branches is None:
+            logger.info("Query strategy skipped: no branch builds its source tables", sql=sql)
             return None
+        source_phrases = []
+        for t in from_sources:
+            prefix = _dataset(t)
+            source_name = "the model's memory" if prefix == MEMORY_PREFIX else "the web"
+            source_phrases.append(f"{schema[t]['description']} from {source_name}")
+        source_text = (", with " + ", ".join(source_phrases) + ",") if source_phrases else ""
         return QueryPlan(
             ap_id=str(ap.root.id), sql=sql, dataset_ids=dataset_ids, matching=matched,
             **(branches or {}),
             schema_info=schema_info(sql, schema) if matched else {},
             reasoning="No catalogued pattern answers the question; one SQL query over "
-                      + ", ".join(sorted(set(names.values()) - {MEMORY}))
-                      + (", with " + ", ".join(schema[t]["description"] for t in from_memory)
-                         + " from the model's memory," if from_memory else "")
+                      + ", ".join(sorted(set(names.values()) - {MEMORY, WEB}))
+                      + source_text
                       + (" does, its values matched first." if matched else " does."))
 
-    async def _memory_tables(self, task: str, schema: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    async def _source_tables(self, task: str, schema: Dict[str, Dict[str, Any]], *,
+                             allow_model_knowledge: bool = False,
+                             allow_web_search: bool = False) -> Dict[str, Dict[str, Any]]:
         """The tables the question needs that no dataset has, in the schema's shape, named
-        ``memory__<name>`` and marked as from the model's memory. None when the model fails:
-        the query is then written over the datasets alone."""
+        ``memory__<name>`` or ``web__<name>`` and marked as from the model's memory or the
+        web. None when the model fails: the query is then written over the datasets alone."""
         shown = {name: {k: v for k, v in info.items() if k in ("dataset", "columns", "descriptions")}
                  for name, info in schema.items()}
         prompt = MEMORY_PROMPT.format(schema=json.dumps(shown, ensure_ascii=False),
                                       question=json.dumps(task, ensure_ascii=False))
+        if allow_web_search:
+            prompt += ("\n\nPrefix each table with `memory__` for stable well-known facts or "
+                       "`web__` for facts that change or need a citation." if allow_model_knowledge
+                       else "\n\nPrefix each table with `web__`: it is filled from web search.")
         try:
             answer = await asyncio.to_thread(
                 self.llm.completion, [{"role": "user", "content": prompt}], MemoryTables)
         except Exception as e:
-            logger.warning("Model-memory tables not declared", error=str(e))
+            logger.warning("Source tables not declared", error=str(e))
             return {}
         tables = {}
         for table in answer.tables:
-            name = f"{MEMORY_PREFIX}__{table_name(table.name)}"
+            raw = table_name(table.name)
+            if allow_web_search and "__" in raw:
+                prefix, base = raw.split("__", 1)
+                prefix = prefix.lower()
+                if prefix not in SOURCE_PREFIXES:
+                    continue
+            else:
+                prefix = MEMORY_PREFIX
+                base = raw
+            if prefix == MEMORY_PREFIX and not allow_model_knowledge:
+                continue
+            if prefix == WEB_PREFIX and not allow_web_search:
+                continue
+            name = f"{prefix}__{table_name(base)}"
             columns = [c for c in table.columns if c.name.isidentifier()]
             if not name.isidentifier() or len(columns) < 2:
                 continue
-            tables[name] = {"dataset": MEMORY, "source": MEMORY, "description": table.description,
+            source_label = MEMORY if prefix == MEMORY_PREFIX else WEB
+            tables[name] = {"dataset": source_label, "source": source_label,
+                            "description": table.description,
                             "columns": [c.name for c in columns],
                             "descriptions": {c.name: c.description for c in columns}}
-        logger.info("Model-memory tables declared", tables=sorted(tables))
+        logger.info("Source tables declared", tables=sorted(tables))
         return tables
 
     async def _branches(self, sql: str, tables: List[str], schema: Dict[str, Dict[str, Any]],
                         plain: Optional[AnalyticalPattern]) -> Optional[Dict[str, Any]]:
-        """The `QueryPlan` fields that give each memory table its own branch, or None when
+        """The `QueryPlan` fields that give each source table its own branch, or None when
         the catalogue cannot build one (the query is then not used)."""
-        source = None
-        for ap in await self.catalog.search(SOURCE_AP_SEARCH):
-            if builds_source_table(ap):
-                source = ap
+        memory_source = None
+        for ap in await self.catalog.search(MEMORY_SOURCE_AP_SEARCH):
+            if builds_source_table(ap) and _source_ap_name(ap) == "Ask model knowledge":
+                memory_source = ap
                 break
-        if plain is None or source is None:
+        web_source = None
+        for ap in await self.catalog.search(WEB_SOURCE_AP_SEARCH):
+            if builds_source_table(ap) and _source_ap_name(ap) == "Ask the web":
+                web_source = ap
+                break
+        if plain is None:
             return None
-        memory = {}
+        sources = {}
         try:
             plan = build_query_plan(sql)
         except ValueError as e:
             logger.info("No branch: the query has no plan", reason=str(e))
             return None
+        dump = lambda ap: next(iter_operators(ap)).model_dump(mode="json", by_alias=True)
         for table in tables:
+            prefix = _dataset(table)
+            source_ap = memory_source if prefix == MEMORY_PREFIX else web_source
+            if source_ap is None:
+                logger.info("No branch for a source table", table=table, reason=f"no {prefix} source AP")
+                return None
             try:
                 query, column = values_query(sql, table)
             except ValueError as e:
-                logger.info("No branch for a memory table", table=table, reason=str(e))
+                logger.info("No branch for a source table", table=table, reason=str(e))
                 return None
             info = schema[table]
             leaf = next((t for t in plan.leaf_tasks if t.table_name == table), None)
             predicates = leaf.local_predicates if leaf else []
-            memory[table] = {"sql": query, "table": {
+            sources[table] = {"sql": query, "table": {
                 "name": table, "columns": info["columns"], "description": info.get("description", ""),
-                "key": column, "predicates": predicates}}
-        dump = lambda ap: next(iter_operators(ap)).model_dump(mode="json", by_alias=True)
-        return {"memory": memory, "query_operator": dump(plain), "source_operator": dump(source)}
+                "key": column, "predicates": predicates},
+                "source_operator": dump(source_ap)}
+        return {"memory": sources, "query_operator": dump(plain),
+                "source_operator": dump(memory_source) if memory_source else dump(web_source) if web_source else None}
 
     async def _query_aps(self) -> tuple[Optional[AnalyticalPattern], Optional[AnalyticalPattern]]:
         """The catalogued APs running a query: one operator taking a `sql_query` and several
@@ -274,18 +327,26 @@ def matches_values(ap: AnalyticalPattern) -> bool:
 
 def builds_source_table(ap: AnalyticalPattern) -> bool:
     """An AP of one operator that builds a table no dataset has from the `values` it is
-    given (Ask model knowledge): only this strategy knows the values, so the matchmaker
-    never offers it either."""
+    given (Ask model knowledge or Ask the web): only this strategy knows the values, so
+    the matchmaker never offers it either."""
     operators = list(iter_operators(ap))
     return (len(operators) == 1
             and SOURCE_INPUTS <= {i.get("name") for i in operators[0].properties.get("inputs", [])})
 
 
+def _source_ap_name(ap: AnalyticalPattern) -> Optional[str]:
+    """The name of the single operator of a source-table AP, or None."""
+    operators = list(iter_operators(ap))
+    if len(operators) == 1:
+        return operators[0].properties.get("name")
+    return None
+
+
 def add_sources(ap: AnalyticalPattern, plan: QueryPlan) -> tuple[AnalyticalPattern, Dict[str, Dict[str, Any]]]:
-    """The matching AP with one branch per memory table of `plan` in front of its first
-    operator (Join sources): Execute SQL runs the table's values query, Ask model knowledge
-    builds the table from them, and Join sources takes it in ``tables['<table>']``. Also the
-    input values each new operator, and Join sources, starts with, by operator id: the
+    """The matching AP with one branch per source table of `plan` in front of its first
+    operator (Join sources): Execute SQL runs the table's values query, the source AP
+    builds the table from them, and Join sources takes it in ``tables['<table>']``. Also
+    the input values each new operator, and Join sources, starts with, by operator id: the
     executor writes each table into the ``tables`` object Join sources starts with.
     """
     graph = ap.model_dump(mode="json", by_alias=True)
@@ -300,13 +361,17 @@ def add_sources(ap: AnalyticalPattern, plan: QueryPlan) -> tuple[AnalyticalPatte
                       "description": "The tables source operators built, by name."})
     for table, source in plan.memory.items():
         run, ask, values, built = (str(uuid.uuid4()) for _ in range(4))
+        source_operator = source.get("source_operator") or plan.source_operator
+        prefix = _dataset(table)
+        source_desc = "the web" if prefix == WEB_PREFIX else "the model's knowledge"
+        max_rows = MAX_WEB_ROWS if prefix == WEB_PREFIX else MAX_VALUES
         graph["nodes"] += [
-            {**plan.query_operator, "id": run}, {**plan.source_operator, "id": ask},
+            {**plan.query_operator, "id": run}, {**source_operator, "id": ask},
             # moma wants a ResultType named after the field mapped through it.
             {"id": values, "labels": ["ResultType"], "properties": {
                 "name": "values", "description": f"The values {table} is asked for."}},
             {"id": built, "labels": ["ResultType"], "properties": {
-                "name": "table", "description": f"{table}, built from the model's knowledge."}},
+                "name": "table", "description": f"{table}, built from {source_desc}."}},
         ]
         mapping = lambda to, from_: {"mapping": {to: from_}}
         graph["edges"] += [
@@ -324,7 +389,7 @@ def add_sources(ap: AnalyticalPattern, plan: QueryPlan) -> tuple[AnalyticalPatte
             {"from": ask, "to": run, "labels": ["follows"], "properties": {}},
             {"from": join, "to": ask, "labels": ["follows"], "properties": {}},
         ]
-        inputs[run] = {SQL_INPUT: source["sql"], "max_rows": MAX_VALUES}
+        inputs[run] = {SQL_INPUT: source["sql"], "max_rows": max_rows}
         inputs[ask] = {"table": {k: v for k, v in source["table"].items() if k != "key"}}
     return AnalyticalPattern.model_validate(graph), inputs
 
@@ -353,7 +418,7 @@ def values_query(sql: str, table: str) -> tuple[str, str]:
                 a = a.this
             # The memory side must be one column: the values are asked for under its name.
             if (isinstance(a, exp.Column) and reads(a) == {table} and len(sides) == 1
-                    and _dataset(next(iter(sides)) or "") not in (None, MEMORY_PREFIX)):
+                    and _dataset(next(iter(sides)) or "") not in ({None} | SOURCE_PREFIXES)):
                 side, mine = b, a
     if side is None:
         raise ValueError(f"no equality between {table} and a dataset table")
@@ -419,28 +484,28 @@ def schema_info(sql: str, schema: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[s
             for name in sorted(tables & set(schema))}
 
 
-def memory_refusal(sql: str) -> Optional[str]:
-    """Why a query must not run, as far as model memory goes, or None: it reads a dataset
-    table first, and joins every memory table to a dataset table (Join sources checks the
-    join again), so that every answer row comes from a dataset row."""
+def source_refusal(sql: str) -> Optional[str]:
+    """Why a query must not run, as far as external source tables go, or None: it reads a
+    dataset table first, and joins every source table to a dataset table (Join sources
+    checks the join again), so that every answer row comes from a dataset row."""
     tree = sqlglot.parse_one(sql, read="postgres")
-    memory = {t.alias_or_name for t in tree.find_all(exp.Table) if _dataset(t.name) == MEMORY_PREFIX}
-    if not memory:
+    sources = {t.alias_or_name for t in tree.find_all(exp.Table) if _dataset(t.name) in SOURCE_PREFIXES}
+    if not sources:
         return None
     first = tree.args.get("from_")
-    if first is None or first.this.alias_or_name in memory:
-        return "the query reads a table from model memory first"
+    if first is None or first.this.alias_or_name in sources:
+        return "the query reads a table from an external source first"
     for join in tree.args.get("joins") or []:
-        if join.this.alias_or_name not in memory:
+        if join.this.alias_or_name not in sources:
             continue
         if join.side in ("RIGHT", "FULL"):
-            return "a table from model memory keeps rows no dataset has"
+            return "a table from an external source keeps rows no dataset has"
         tied = any({c.table for c in a.find_all(exp.Column)} == {join.this.alias_or_name}
-                   and b.find(exp.Column) and not {c.table for c in b.find_all(exp.Column)} & memory
+                   and b.find(exp.Column) and not {c.table for c in b.find_all(exp.Column)} & sources
                    for eq in join.find_all(exp.EQ)
                    for a, b in ((eq.this, eq.expression), (eq.expression, eq.this)))
         if not tied:
-            return "a table from model memory is not joined to a dataset table"
+            return "a table from an external source is not joined to a dataset table"
     return None
 
 

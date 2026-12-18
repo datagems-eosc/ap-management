@@ -685,11 +685,12 @@ def test_merged_schema_names_tables_by_data_node():
 
 from ap_management.services.query_strategy import (
     MEMORY,
+    WEB,
     MemoryColumn,
     MemoryTable,
     MemoryTables,
     builds_source_table,
-    memory_refusal,
+    source_refusal,
     values_query,
 )
 
@@ -803,7 +804,7 @@ async def test_an_answer_from_memory_alone_is_refused():
      "JOIN memory__b AS b ON a.name = b.name", "not joined"),
 ])
 def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
-    reason = memory_refusal(sql)
+    reason = source_refusal(sql)
     assert (reason is None) if refused is None else (refused in reason)
 
 
@@ -857,3 +858,155 @@ def test_a_memory_table_without_a_plain_join_has_no_values_query(join):
     """Then the table gets no branch, and the query is not used."""
     with pytest.raises(ValueError):
         values_query(f"SELECT c.name FROM relf1__circuits AS c JOIN memory__l AS m ON {join}", "memory__l")
+
+
+# --- web search -----------------------------------------------------------------------
+
+WEB_SQL = ("SELECT c.name, w.population FROM relf1__circuits AS c "
+           "JOIN web__circuit_populations AS w ON c.name = w.name WHERE c.country = 'Italy'")
+
+
+class _WebLLM(_StubLLM):
+    """Declares a web table when asked which facts the schema lacks."""
+
+    def __init__(self, sql=WEB_SQL):
+        super().__init__(sql)
+        self.declared = 0
+
+    def completion(self, messages, response_format, **kwargs):
+        if response_format is MemoryTables:
+            self.declared += 1
+            return MemoryTables(tables=[MemoryTable(
+                name="web__circuit_populations", description="Circuit populations",
+                columns=[MemoryColumn(name="name", description="circuit name"),
+                         MemoryColumn(name="population", description="population")])])
+        return super().completion(messages, response_format, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_fact_no_dataset_holds_comes_from_web_search_when_allowed():
+    llm = _WebLLM()
+    planner = _query_planner(uncovered=["populations"], llm=llm)
+    result = await planner.plan("races and population of each Italian circuit", [F1_DATASET],
+                                allow_web_search=True)
+
+    assert result.verbose_plan.strategy == "query"
+    assert str(result.ap.root.id) == MATCH_AND_QUERY_AP
+    match_op = next(op for op in iter_operators(result.ap) if op.properties["name"] == "Join sources")
+    inputs = result.state[str(match_op.id)]["inputs"]
+    assert "web__circuit_populations" in inputs["sql_query"]
+    web = inputs["schema_info"]["web__circuit_populations"]
+    assert web["source"] == WEB and web["columns"] == ["name", "population"]
+    assert web["description"] == "Circuit populations"
+    assert [d.id for d in result.verbose_plan.datasets] == [F1_DATASET]
+    assert "the web" in result.verbose_plan.reasoning
+    assert '"web__circuit_populations"' in llm.prompts[0]
+
+    ops = {op.properties["name"]: op for op in iter_operators(result.ap)}
+    assert set(ops) == {"Join sources", "Explain SQL", "Execute SQL", "Ask the web"}
+    run, ask = str(ops["Execute SQL"].id), str(ops["Ask the web"].id)
+    assert result.state[run]["inputs"] == {
+        "sql_query": "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c WHERE c.country = 'Italy'",
+        "max_rows": 10}
+    assert result.state[ask]["inputs"] == {"table": {
+        "name": "web__circuit_populations", "columns": ["name", "population"],
+        "description": "Circuit populations",
+        "predicates": []}}
+    assert inputs["tables"] == {}
+    edges = result.ap.edges
+    mapped = {(str(e.from_), str(e.to)): e.properties.mapping for e in edges
+              if e.properties and e.properties.mapping}
+    [(values, _)] = [(to, m) for (frm, to), m in mapped.items() if frm == run]
+    assert mapped[(values, ask)] == {"to['inputs']['values']": "from['values']"}
+    [built] = [to for (frm, to) in mapped if frm == ask]
+    assert mapped[(built, str(match_op.id))] == {
+        "to['inputs']['tables']['web__circuit_populations']": "from['table']"}
+    follows = {(str(e.from_), str(e.to)) for e in edges if EdgeLabel.follows in e.labels}
+    assert {(ask, run), (str(match_op.id), ask)} <= follows
+
+
+class _MixedLLM(_StubLLM):
+    """Declares one memory and one web table."""
+
+    def __init__(self):
+        super().__init__("SELECT c.name, m.length_km, w.population FROM relf1__circuits AS c "
+                         "JOIN memory__circuit_lengths AS m ON c.name = m.name "
+                         "JOIN web__circuit_populations AS w ON c.name = w.name "
+                         "WHERE c.country = 'Italy'")
+        self.declared = 0
+
+    def completion(self, messages, response_format, **kwargs):
+        if response_format is MemoryTables:
+            self.declared += 1
+            return MemoryTables(tables=[
+                MemoryTable(
+                    name="memory__circuit_lengths", description="Formula 1 circuit track lengths",
+                    columns=[MemoryColumn(name="name", description="circuit name"),
+                             MemoryColumn(name="length_km", description="track length in km")]),
+                MemoryTable(
+                    name="web__circuit_populations", description="Circuit populations",
+                    columns=[MemoryColumn(name="name", description="circuit name"),
+                             MemoryColumn(name="population", description="population")]),
+            ])
+        return super().completion(messages, response_format, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_both_flags_give_one_memory_and_one_web_branch():
+    llm = _MixedLLM()
+    planner = _query_planner(uncovered=["track lengths", "populations"], llm=llm)
+    result = await planner.plan("races, track length and population of each Italian circuit", [F1_DATASET],
+                                allow_model_knowledge=True, allow_web_search=True)
+
+    assert result.verbose_plan.strategy == "query"
+    ops = {op.properties["name"]: op for op in iter_operators(result.ap)}
+    assert set(ops) >= {"Join sources", "Explain SQL", "Execute SQL",
+                        "Ask model knowledge", "Ask the web"}
+    match_op = next(op for op in iter_operators(result.ap) if op.properties["name"] == "Join sources")
+
+    # Find the branch Execute SQL nodes (they have max_rows in their state)
+    branch_runs = [op_id for op_id, vals in result.state.items()
+                   if "max_rows" in vals.get("inputs", {})]
+    assert len(branch_runs) == 2
+    for run_id in branch_runs:
+        inputs = result.state[run_id]["inputs"]
+        if inputs["max_rows"] == 10:
+            # web branch
+            ask_id = [str(e.to) for e in result.ap.edges
+                      if str(e.from_) == run_id and EdgeLabel.output in e.labels][0]
+            ask_op = next(n for n in result.ap.nodes if str(n.id) == ask_id)
+            # follow the output edge to the Ask the web node
+            ask_real_id = [str(e.to) for e in result.ap.edges
+                           if str(e.from_) == ask_id and EdgeLabel.input in e.labels][0]
+            ask_real = next(n for n in result.ap.nodes if str(n.id) == ask_real_id)
+            assert ask_real.properties["name"] == "Ask the web"
+        else:
+            assert inputs["max_rows"] == 200
+            ask_id = [str(e.to) for e in result.ap.edges
+                      if str(e.from_) == run_id and EdgeLabel.output in e.labels][0]
+            ask_real_id = [str(e.to) for e in result.ap.edges
+                           if str(e.from_) == ask_id and EdgeLabel.input in e.labels][0]
+            ask_real = next(n for n in result.ap.nodes if str(n.id) == ask_real_id)
+            assert ask_real.properties["name"] == "Ask model knowledge"
+
+
+@pytest.mark.asyncio
+async def test_without_the_web_flag_no_web_table_is_declared():
+    llm = _WebLLM()
+    planner = _query_planner(uncovered=["populations"], llm=llm)
+    with pytest.raises(NoApFoundError):
+        await planner.plan("races and population of each Italian circuit", [F1_DATASET])
+    assert llm.declared == 0
+
+
+@pytest.mark.asyncio
+async def test_without_the_web_source_ap_no_web_table_is_used():
+    """No branch builds web tables: the query is not used."""
+    planner = _query_planner(uncovered=["populations"], llm=_WebLLM())
+    planner.ap_catalog.catalog[:] = [ap for ap in planner.ap_catalog.catalog
+                                     if not (builds_source_table(ap) and
+                                             any(n.properties.get("name") == "Ask the web"
+                                                 for n in ap.nodes))]
+    with pytest.raises(NoApFoundError):
+        await planner.plan("races and population of each Italian circuit", [F1_DATASET],
+                           allow_web_search=True)

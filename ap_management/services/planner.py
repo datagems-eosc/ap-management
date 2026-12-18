@@ -354,12 +354,13 @@ class Planner:
         # A catalogued AP that covers part of a task on one dataset leaves the rest (explain
         # the questions it returns) to a magic step; a query over that dataset would answer
         # only the data part and drop the rest without a word.
-        # With model memory allowed, the query may fill the rest from it.
+        # With model memory or the web allowed, the query may fill the rest from them.
         partial_on_one = (bool(ap_list.steps and ap_list.uncovered) and len(tabular) < 2
-                          and not allow_model_knowledge)
+                          and not (allow_model_knowledge or allow_web_search))
         if self.query_strategy and dataset_graphs and not partial_on_one and "query" not in skip:
             query = await self.query_strategy.plan(
-                task, dataset_graphs, allow_model_knowledge=allow_model_knowledge)
+                task, dataset_graphs, allow_model_knowledge=allow_model_knowledge,
+                allow_web_search=allow_web_search)
             if query and (not catalogue or len(query.dataset_ids) > max(len(read), 1)):
                 logger.info("Query strategy resolved the task", sql=query.sql)
                 role = ("Match the values the datasets share, then run one SQL query over them"

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://raw.githubusercontent.com/datagems-eosc/moma-management/refs/tags/v2.19.0/moma_management/domain/schema/moma.schema.json",
+  "nodes": [
+    {
+      "id": "0b500000-0000-4000-8000-000000000001",
+      "labels": [
+        "Analytical_Pattern"
+      ],
+      "properties": {
+        "name": "Ask the web",
+        "description": "Ask the web (search results) for a table no dataset has: one row per value it is given, each row with its source URL and probability. Its values come from the planner's query strategy, and Join sources joins the table with the datasets.",
+        "process": "query",
+        "publishedDate": "2026-12-18"
+      }
+    },
+    {
+      "id": "0b500000-0000-4000-8000-000000000002",
+      "labels": [
+        "Web_Search_Operator",
+        "Operator"
+      ],
+      "properties": {
+        "name": "Ask the web",
+        "description": "Builds a table no dataset has from web search results: one row per value given, each with its source URL and probability.",
+        "step": 1,
+        "inputs": [
+          {
+            "name": "table",
+            "type": "object",
+            "required": true,
+            "description": "The table to build: {name, columns, description}."
+          },
+          {
+            "name": "values",
+            "type": "object",
+            "required": true,
+            "description": "Execute SQL's result listing the values to ask about: its first column, named after the table's join column."
+          }
+        ],
+        "outputs": [
+          {
+            "name": "table",
+            "type": "object",
+            "required": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "0b500000-0000-4000-8000-000000000003",
+      "labels": [
+        "ResultType"
+      ],
+      "properties": {
+        "name": "table",
+        "description": "The table built from web search results, each row with its source URL and probability."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "0b500000-0000-4000-8000-000000000001",
+      "to": "0b500000-0000-4000-8000-000000000002",
+      "labels": [
+        "consist_of"
+      ]
+    },
+    {
+      "from": "0b500000-0000-4000-8000-000000000002",
+      "to": "0b500000-0000-4000-8000-000000000003",
+      "labels": [
+        "output"
+      ],
+      "properties": {
+        "mapping": {
+          "to['table']": "from['outputs']['table']"
+        }
+      }
+    }
+  ]
+}
