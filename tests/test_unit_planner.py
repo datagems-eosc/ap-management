@@ -746,7 +746,8 @@ async def test_a_fact_no_dataset_holds_comes_from_model_memory_when_allowed():
         "max_rows": 200}
     assert result.state[ask]["inputs"] == {"table": {
         "name": "memory__circuit_lengths", "columns": ["name", "length_km"],
-        "description": "Formula 1 circuit track lengths"}}
+        "description": "Formula 1 circuit track lengths",
+        "predicates": []}}
     assert inputs["tables"] == {}
     edges = result.ap.edges
     mapped = {(str(e.from_), str(e.to)): e.properties.mapping for e in edges
@@ -764,16 +765,14 @@ async def test_a_fact_no_dataset_holds_comes_from_model_memory_when_allowed():
 
 
 @pytest.mark.asyncio
-async def test_without_a_source_ap_join_sources_builds_the_memory_table_itself():
+async def test_without_a_source_ap_no_memory_table_is_used():
+    """Join sources no longer builds memory tables itself: no branch, no query."""
     planner = _query_planner(uncovered=["track lengths"], llm=_MemoryLLM())
     planner.ap_catalog.catalog[:] = [ap for ap in planner.ap_catalog.catalog
                                      if not builds_source_table(ap)]
-    result = await planner.plan("races and track length of each Italian circuit", [F1_DATASET],
-                                allow_model_knowledge=True)
-
-    assert {op.properties["name"] for op in iter_operators(result.ap)} == {"Join sources", "Explain SQL"}
-    match_op = next(op for op in iter_operators(result.ap) if op.properties["name"] == "Join sources")
-    assert "tables" not in result.state[str(match_op.id)]["inputs"]
+    with pytest.raises(NoApFoundError):
+        await planner.plan("races and track length of each Italian circuit", [F1_DATASET],
+                           allow_model_knowledge=True)
 
 
 @pytest.mark.asyncio
@@ -831,6 +830,16 @@ def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
      "JOIN memory__l AS m ON CAST(c.name AS TEXT) = CAST(m.name AS TEXT) WHERE r.year = 2021",
      "SELECT DISTINCT CAST(c.name AS TEXT) AS name FROM relf1__races AS r "
      "JOIN relf1__circuits AS c ON r.circuit_id = c.circuit_id WHERE r.year = 2021"),
+    # A LEFT JOIN stays one: circuits without races are asked about too.
+    ("SELECT c.name, m.length_km FROM relf1__circuits AS c "
+     "LEFT JOIN relf1__races AS r ON r.circuit_id = c.circuit_id JOIN memory__l AS m ON m.name = c.name",
+     "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c "
+     "LEFT JOIN relf1__races AS r ON r.circuit_id = c.circuit_id"),
+    # A condition on a table left out of the values query is left out too.
+    ("SELECT c.name, m.length_km FROM relf1__races AS r JOIN movies__countries AS k ON k.name = r.country "
+     "JOIN relf1__circuits AS c ON c.country = k.name JOIN memory__l AS m ON m.name = r.name "
+     "WHERE c.country = 'Italy'",
+     "SELECT DISTINCT r.name AS name FROM relf1__races AS r"),
 ])
 def test_the_values_query_lists_the_dataset_side_of_the_memory_join(sql, expected):
     query, column = values_query(sql, "memory__l" if "memory__l" in sql else "memory__circuit_lengths")
@@ -845,6 +854,6 @@ def test_the_values_query_lists_the_dataset_side_of_the_memory_join(sql, expecte
     "concat(m.first, m.last) = concat(c.first, c.last)",
 ])
 def test_a_memory_table_without_a_plain_join_has_no_values_query(join):
-    """Then Join sources builds the table itself, as before branches existed."""
+    """Then the table gets no branch, and the query is not used."""
     with pytest.raises(ValueError):
         values_query(f"SELECT c.name FROM relf1__circuits AS c JOIN memory__l AS m ON {join}", "memory__l")

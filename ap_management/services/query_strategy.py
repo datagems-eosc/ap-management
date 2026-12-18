@@ -28,7 +28,8 @@ When the catalogue has an AP that builds such a table (Ask model knowledge: it t
 `table` and the `values` to ask about), each memory table gets its own branch in front of
 Join sources (`add_sources`): Execute SQL lists the values of the dataset side of its join
 (`values_query`), Ask model knowledge builds one rated row per value, and Join sources
-takes the table in its `tables` input. Without that AP, Join sources builds the table itself.
+takes the table in its `tables` input. Without that AP, or when a table gets no branch, the
+query is not used.
 """
 import asyncio
 import json
@@ -39,6 +40,7 @@ from typing import Any, Dict, List, Optional
 import sqlglot
 import structlog
 from gateway_provenance.planning.nl_to_sql import resolve_query
+from gateway_provenance.planning.planner import build_query_plan
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
 from pydantic import BaseModel
@@ -171,6 +173,9 @@ class QueryStrategy:
         names = {t: schema[t]["dataset"] for t in used if t in schema}
         from_memory = sorted(t for t in used if _dataset(t) == MEMORY_PREFIX and t in schema)
         branches = await self._branches(sql, from_memory, schema, plain) if from_memory else None
+        if from_memory and branches is None:
+            logger.info("Query strategy skipped: no branch builds its model-memory tables", sql=sql)
+            return None
         return QueryPlan(
             ap_id=str(ap.root.id), sql=sql, dataset_ids=dataset_ids, matching=matched,
             **(branches or {}),
@@ -210,7 +215,7 @@ class QueryStrategy:
     async def _branches(self, sql: str, tables: List[str], schema: Dict[str, Dict[str, Any]],
                         plain: Optional[AnalyticalPattern]) -> Optional[Dict[str, Any]]:
         """The `QueryPlan` fields that give each memory table its own branch, or None when
-        the catalogue cannot build one (Join sources then builds the tables itself)."""
+        the catalogue cannot build one (the query is then not used)."""
         source = None
         for ap in await self.catalog.search(SOURCE_AP_SEARCH):
             if builds_source_table(ap):
@@ -219,6 +224,11 @@ class QueryStrategy:
         if plain is None or source is None:
             return None
         memory = {}
+        try:
+            plan = build_query_plan(sql)
+        except ValueError as e:
+            logger.info("No branch: the query has no plan", reason=str(e))
+            return None
         for table in tables:
             try:
                 query, column = values_query(sql, table)
@@ -226,9 +236,11 @@ class QueryStrategy:
                 logger.info("No branch for a memory table", table=table, reason=str(e))
                 return None
             info = schema[table]
+            leaf = next((t for t in plan.leaf_tasks if t.table_name == table), None)
+            predicates = leaf.local_predicates if leaf else []
             memory[table] = {"sql": query, "table": {
                 "name": table, "columns": info["columns"], "description": info.get("description", ""),
-                "key": column}}
+                "key": column, "predicates": predicates}}
         dump = lambda ap: next(iter_operators(ap)).model_dump(mode="json", by_alias=True)
         return {"memory": memory, "query_operator": dump(plain), "source_operator": dump(source)}
 
