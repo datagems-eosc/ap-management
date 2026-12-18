@@ -108,7 +108,7 @@ async def test_an_ap_that_is_not_one_chain_is_left_out_not_fatal():
 
 @pytest.mark.asyncio
 async def test_an_ap_only_the_query_strategy_can_fill_is_not_shown():
-    """Match values → Execute SQL needs `pairs` only the query strategy's rewrite makes."""
+    """Join sources → Execute SQL needs `pairs` only the query strategy's rewrite makes."""
     catalog = _StubCatalog("11_ap_match_and_query.json", "10_ap_execute_sql.json")
 
     summaries = await _run_search(catalog, datasets=[])

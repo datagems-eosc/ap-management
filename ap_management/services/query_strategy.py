@@ -9,7 +9,7 @@ several datasets: Execute SQL on GRICAD. Without such an AP in the catalogue (Da
 the strategy does not apply.
 
 Datasets share no keys, so a join between two of them goes through a mapping table when
-the catalogue has an AP that makes one: Match values → Execute SQL. Match values pairs the
+the catalogue has an AP that makes one: Join sources → Explain SQL. Join sources pairs the
 values at run time ("USA" with the row "United States"), rewrites the query to join through
 its mapping tables and hands the result on. The planner only decides that the query needs
 it (`joins_two_datasets`) and passes moma's column labels (`schema_info`). Without that AP
@@ -19,13 +19,20 @@ The planner only reads metadata: names, types and the profiler's samples, never 
 
 With `allow_model_knowledge`, a question that needs facts no dataset holds (the length of
 each circuit) gets them from the model's memory: the planner declares each missing table
-(``memory__<name>``, its columns) in the schema the query is written over, and Match values
-fills it at run time with Alessandra's `llm-internal` pipeline, each row with its rating as
+(``memory__<name>``, its columns) in the schema the query is written over, and each is
+built at run time with Alessandra's `llm-internal` pipeline, each row with its rating as
 its probability. The rules: the query reads at least one dataset table first, and each
 memory table is joined to a dataset table, so that no answer row comes from memory alone.
+
+When the catalogue has an AP that builds such a table (Ask model knowledge: it takes the
+`table` and the `values` to ask about), each memory table gets its own branch in front of
+Join sources (`add_sources`): Execute SQL lists the values of the dataset side of its join
+(`values_query`), Ask model knowledge builds one rated row per value, and Join sources
+takes the table in its `tables` input. Without that AP, Join sources builds the table itself.
 """
 import asyncio
 import json
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -53,14 +60,21 @@ logger = structlog.get_logger(__name__)
 # The data nodes a SQL query can read, and the input the query operator takes them on.
 TABULAR = ("CsvSet", "RelationalDatabase")
 SQL_INPUT = "sql_query"
-# The input Match values takes moma's column labels on.
+# The input Join sources takes moma's column labels on.
 SCHEMA_INPUT = "schema_info"
 # What the catalogue is searched with to find the query AP.
 QUERY_AP_SEARCH = "Run a SQL query over tabular datasets"
 # The tables filled from the model's memory: their prefix, and their mark in `schema_info`
-# (Match values reads it).
+# (Join sources reads it).
 MEMORY_PREFIX = "memory"
 MEMORY = "model memory"
+# What the catalogue is searched with to find the AP that builds a table from the model's
+# memory, the inputs that tell it, and the input Join sources takes the built tables on.
+SOURCE_AP_SEARCH = "Ask the model's knowledge for a table no dataset has"
+SOURCE_INPUTS = {"table", "values"}
+TABLES_INPUT = "tables"
+# The values one memory table may be asked for: Ask model knowledge refuses a longer list.
+MAX_VALUES = 200
 
 MEMORY_PROMPT = """The question below is asked about the datasets of the schema. List the facts
 it needs that no table or column of the schema holds, as tables to fill from general
@@ -104,10 +118,15 @@ class QueryPlan:
     # The ids of the datasets the query reads.
     dataset_ids: List[str]
     reasoning: str
-    # moma's column labels for the query's tables, for Match values (empty without it).
+    # moma's column labels for the query's tables, for Join sources (empty without it).
     schema_info: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # Whether the plan is the matching AP: the query joins two datasets.
     matching: bool = False
+    # Per memory table built by its own branch: {"sql": its values query, "table": {name,
+    # columns, description}}, and the operators of that branch, as catalogued (`add_sources`).
+    memory: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    query_operator: Optional[Dict[str, Any]] = None
+    source_operator: Optional[Dict[str, Any]] = None
 
 
 class QueryStrategy:
@@ -128,7 +147,7 @@ class QueryStrategy:
         if plain is None and matching is None:
             logger.info("Query strategy skipped: no AP runs a SQL query over several datasets")
             return None
-        # Memory tables are filled by Match values: without it, none.
+        # Memory tables are joined by Join sources: without it, none.
         if allow_model_knowledge and matching:
             schema = {**schema, **await self._memory_tables(task, schema)}
         try:
@@ -151,8 +170,10 @@ class QueryStrategy:
         dataset_ids = list(dict.fromkeys(owners[t] for t in used if t in owners))
         names = {t: schema[t]["dataset"] for t in used if t in schema}
         from_memory = sorted(t for t in used if _dataset(t) == MEMORY_PREFIX and t in schema)
+        branches = await self._branches(sql, from_memory, schema, plain) if from_memory else None
         return QueryPlan(
             ap_id=str(ap.root.id), sql=sql, dataset_ids=dataset_ids, matching=matched,
+            **(branches or {}),
             schema_info=schema_info(sql, schema) if matched else {},
             reasoning="No catalogued pattern answers the question; one SQL query over "
                       + ", ".join(sorted(set(names.values()) - {MEMORY}))
@@ -186,6 +207,31 @@ class QueryStrategy:
         logger.info("Model-memory tables declared", tables=sorted(tables))
         return tables
 
+    async def _branches(self, sql: str, tables: List[str], schema: Dict[str, Dict[str, Any]],
+                        plain: Optional[AnalyticalPattern]) -> Optional[Dict[str, Any]]:
+        """The `QueryPlan` fields that give each memory table its own branch, or None when
+        the catalogue cannot build one (Join sources then builds the tables itself)."""
+        source = None
+        for ap in await self.catalog.search(SOURCE_AP_SEARCH):
+            if builds_source_table(ap):
+                source = ap
+                break
+        if plain is None or source is None:
+            return None
+        memory = {}
+        for table in tables:
+            try:
+                query, column = values_query(sql, table)
+            except ValueError as e:
+                logger.info("No branch for a memory table", table=table, reason=str(e))
+                return None
+            info = schema[table]
+            memory[table] = {"sql": query, "table": {
+                "name": table, "columns": info["columns"], "description": info.get("description", ""),
+                "key": column}}
+        dump = lambda ap: next(iter_operators(ap)).model_dump(mode="json", by_alias=True)
+        return {"memory": memory, "query_operator": dump(plain), "source_operator": dump(source)}
+
     async def _query_aps(self) -> tuple[Optional[AnalyticalPattern], Optional[AnalyticalPattern]]:
         """The catalogued APs running a query: one operator taking a `sql_query` and several
         tabular datasets (Execute SQL), and one whose first step matches the values first."""
@@ -202,7 +248,7 @@ class QueryStrategy:
 
 
 def matches_values(ap: AnalyticalPattern) -> bool:
-    """An AP whose first step is Match values: it takes the query the strategy writes and
+    """An AP whose first step is Join sources: it takes the query the strategy writes and
     moma's column labels, matches the values and rewrites the query itself, so only this
     strategy can fill it (the matchmaker never offers it)."""
     try:
@@ -214,6 +260,111 @@ def matches_values(ap: AnalyticalPattern) -> bool:
             and any(i.get("name") == SCHEMA_INPUT for i in inputs))
 
 
+def builds_source_table(ap: AnalyticalPattern) -> bool:
+    """An AP of one operator that builds a table no dataset has from the `values` it is
+    given (Ask model knowledge): only this strategy knows the values, so the matchmaker
+    never offers it either."""
+    operators = list(iter_operators(ap))
+    return (len(operators) == 1
+            and SOURCE_INPUTS <= {i.get("name") for i in operators[0].properties.get("inputs", [])})
+
+
+def add_sources(ap: AnalyticalPattern, plan: QueryPlan) -> tuple[AnalyticalPattern, Dict[str, Dict[str, Any]]]:
+    """The matching AP with one branch per memory table of `plan` in front of its first
+    operator (Join sources): Execute SQL runs the table's values query, Ask model knowledge
+    builds the table from them, and Join sources takes it in ``tables['<table>']``. Also the
+    input values each new operator, and Join sources, starts with, by operator id: the
+    executor writes each table into the ``tables`` object Join sources starts with.
+    """
+    graph = ap.model_dump(mode="json", by_alias=True)
+    root, join = str(ap.root.id), str(find_entry_operator(ap).id)
+    inputs: Dict[str, Dict[str, Any]] = {join: {TABLES_INPUT: {}}}
+    # moma checks that a mapped input is declared. Declared here, not in the catalogue:
+    # there, an input nothing feeds would get a suggested value on every plan.
+    node = next(n for n in graph["nodes"] if n["id"] == join)
+    ports = node["properties"].setdefault("inputs", [])
+    if TABLES_INPUT not in {p.get("name") for p in ports}:
+        ports.append({"name": TABLES_INPUT, "type": "object", "required": False,
+                      "description": "The tables source operators built, by name."})
+    for table, source in plan.memory.items():
+        run, ask, values, built = (str(uuid.uuid4()) for _ in range(4))
+        graph["nodes"] += [
+            {**plan.query_operator, "id": run}, {**plan.source_operator, "id": ask},
+            # moma wants a ResultType named after the field mapped through it.
+            {"id": values, "labels": ["ResultType"], "properties": {
+                "name": "values", "description": f"The values {table} is asked for."}},
+            {"id": built, "labels": ["ResultType"], "properties": {
+                "name": "table", "description": f"{table}, built from the model's knowledge."}},
+        ]
+        mapping = lambda to, from_: {"mapping": {to: from_}}
+        graph["edges"] += [
+            {"from": root, "to": run, "labels": ["consist_of"]},
+            {"from": root, "to": ask, "labels": ["consist_of"]},
+            {"from": run, "to": values, "labels": ["output"],
+             "properties": mapping("to['values']", "from['outputs']['result']")},
+            {"from": values, "to": ask, "labels": ["input"],
+             "properties": mapping("to['inputs']['values']", "from['values']")},
+            {"from": ask, "to": built, "labels": ["output"],
+             "properties": mapping("to['table']", "from['outputs']['table']")},
+            {"from": built, "to": join, "labels": ["input"],
+             "properties": mapping(f"to['inputs']['{TABLES_INPUT}']['{table}']", "from['table']")},
+            # A later operator follows the earlier one.
+            {"from": ask, "to": run, "labels": ["follows"], "properties": {}},
+            {"from": join, "to": ask, "labels": ["follows"], "properties": {}},
+        ]
+        inputs[run] = {SQL_INPUT: source["sql"], "max_rows": MAX_VALUES}
+        inputs[ask] = {"table": {k: v for k, v in source["table"].items() if k != "key"}}
+    return AnalyticalPattern.model_validate(graph), inputs
+
+
+def values_query(sql: str, table: str) -> tuple[str, str]:
+    """The query listing the values memory table `table` is asked for, and its join column:
+    the distinct values of the dataset side of its join, named after that column, under the
+    query's joins and conditions that read neither a memory table nor another dataset (a
+    join between two datasets needs Join sources' matching: without it, the list could miss
+    values). Grouping is left out, so the list may hold more values than the answer needs,
+    never fewer. ValueError when the query has no such join.
+    """
+    tree = sqlglot.parse_one(sql, read="postgres")
+    owner = {t.alias_or_name: t.name.lower() for t in tree.find_all(exp.Table)}
+    reads = lambda node: {owner.get(c.table) for c in node.find_all(exp.Column)}
+    joins = tree.args.get("joins") or []
+    own = next((j for j in joins if j.this.name.lower() == table), None)
+    if own is None:
+        raise ValueError(f"{table} is not joined")
+    side = mine = None
+    for eq in own.find_all(exp.EQ):
+        for a, b in ((eq.this, eq.expression), (eq.expression, eq.this)):
+            sides = reads(b)
+            # The memory side must be one column: the values are asked for under its name.
+            if (isinstance(a, exp.Column) and reads(a) == {table} and len(sides) == 1
+                    and _dataset(next(iter(sides)) or "") not in (None, MEMORY_PREFIX)):
+                side, mine = b, a
+    if side is None:
+        raise ValueError(f"no equality between {table} and a dataset table")
+    dataset = _dataset(next(iter(reads(side))))
+    same = lambda node: all(_dataset(t or "") == dataset for t in reads(node))
+    column = mine.name
+    first = tree.args["from_"].this
+    query = exp.select(exp.alias_(side.copy(), column)).distinct()
+    if _dataset(first.name.lower()) == dataset:
+        query = query.from_(first.copy())
+        for join in joins:
+            if _dataset(join.this.name.lower()) == dataset and same(join):
+                query = query.join(join.copy())
+        where = tree.args.get("where")
+        for condition in (where.this.flatten() if where and isinstance(where.this, exp.And)
+                          else [where.this] if where else []):
+            if same(condition) and reads(condition) <= {t.name.lower() for t in query.find_all(exp.Table)}:
+                query = query.where(condition.copy())
+    else:
+        # The side's table is joined to another dataset's: its values alone.
+        side_table = next(t for t in tree.find_all(exp.Table) if t.alias_or_name in
+                          {c.table for c in side.find_all(exp.Column)})
+        query = query.from_(side_table.copy())
+    return query.sql(dialect="duckdb"), column
+
+
 def _runs_query(operator) -> bool:
     inputs = operator.properties.get("inputs", [])
     return (any(i.get("name") == SQL_INPUT for i in inputs)
@@ -222,11 +373,11 @@ def _runs_query(operator) -> bool:
 
 
 def joins_two_datasets(sql: str, schema: Dict[str, Dict[str, Any]]) -> bool:
-    """Whether the query joins tables of two different datasets, which is what Match values
+    """Whether the query joins tables of two different datasets, which is what Join sources
     matches. A join inside one dataset goes on its own keys, exactly.
 
     Only the tables the query names are read (``<dataset>__<table>``): which join needs a
-    mapping table, and how the query is rewritten to go through one, is Match values' own
+    mapping table, and how the query is rewritten to go through one, is Join sources' own
     (it reads the rows, the planner never does).
     """
     try:
@@ -255,7 +406,7 @@ def schema_info(sql: str, schema: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[s
 
 def memory_refusal(sql: str) -> Optional[str]:
     """Why a query must not run, as far as model memory goes, or None: it reads a dataset
-    table first, and joins every memory table to a dataset table (Match values checks the
+    table first, and joins every memory table to a dataset table (Join sources checks the
     join again), so that every answer row comes from a dataset row."""
     tree = sqlglot.parse_one(sql, read="postgres")
     memory = {t.alias_or_name for t in tree.find_all(exp.Table) if _dataset(t.name) == MEMORY_PREFIX}

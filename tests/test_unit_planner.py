@@ -524,7 +524,7 @@ async def test_a_failed_save_still_returns_the_plan():
 @pytest.mark.asyncio
 async def test_query_strategy_matches_values_then_runs_one_query_over_both_datasets():
     """No catalogued AP covers the question: one SQL query over F1 and the movies. It joins
-    the two datasets, so the plan is the catalogued Match values -> Explain SQL, which
+    the two datasets, so the plan is the catalogued Join sources -> Explain SQL, which
     matches the values and rewrites the query at run time."""
     planner = _query_planner(uncovered=["count movies per circuit country"])
     result = await planner.plan("movies per F1 circuit country", [F1_DATASET, MOVIES_DATASET])
@@ -540,9 +540,9 @@ async def test_query_strategy_matches_values_then_runs_one_query_over_both_datas
     # moma's labels for both datasets' tables travel; the rewrite is the operator's.
     assert set(inputs["schema_info"]) == {"relf1__circuits", "wikidata_movies__movie_countries"}
     assert "samples" not in inputs["schema_info"]["relf1__circuits"]
-    # `nodes` and `edges` come from Match values: no suggested value for them.
+    # `nodes` and `edges` come from Join sources: no suggested value for them.
     assert result.state.get(str(explain_op.id), {"inputs": {}})["inputs"] == {}
-    # Only Match values reads the datasets; Explain SQL reads the files it wrote.
+    # Only Join sources reads the datasets; Explain SQL reads the files it wrote.
     data_ids = {str(n.id) for n in result.ap.nodes if "CsvSet" in n.labels}
     assert {(str(e.from_), str(e.to)) for e in result.ap.edges
             if EdgeLabel.input in e.labels and str(e.from_) in data_ids} == \
@@ -683,7 +683,15 @@ def test_merged_schema_names_tables_by_data_node():
 
 # --- model memory ---------------------------------------------------------------------
 
-from ap_management.services.query_strategy import MEMORY, MemoryColumn, MemoryTable, MemoryTables, memory_refusal
+from ap_management.services.query_strategy import (
+    MEMORY,
+    MemoryColumn,
+    MemoryTable,
+    MemoryTables,
+    builds_source_table,
+    memory_refusal,
+    values_query,
+)
 
 LENGTHS_SQL = ("SELECT c.name, m.length_km FROM relf1__circuits AS c "
                "JOIN memory__circuit_lengths AS m ON c.name = m.name WHERE c.country = 'Italy'")
@@ -715,10 +723,10 @@ async def test_a_fact_no_dataset_holds_comes_from_model_memory_when_allowed():
 
     assert result.verbose_plan.strategy == "query"
     assert str(result.ap.root.id) == MATCH_AND_QUERY_AP
-    match_op = next(iter_operators(result.ap))
+    match_op = next(op for op in iter_operators(result.ap) if op.properties["name"] == "Join sources")
     inputs = result.state[str(match_op.id)]["inputs"]
     assert "memory__circuit_lengths" in inputs["sql_query"]
-    # Match values fills the table: its mark and its columns travel in schema_info.
+    # Join sources joins the table: its mark and its columns travel in schema_info.
     memory = inputs["schema_info"]["memory__circuit_lengths"]
     assert memory["source"] == MEMORY and memory["columns"] == ["name", "length_km"]
     assert memory["description"] == "Formula 1 circuit track lengths"
@@ -727,6 +735,45 @@ async def test_a_fact_no_dataset_holds_comes_from_model_memory_when_allowed():
     assert "model's memory" in result.verbose_plan.reasoning
     # The query writer saw the memory table in its schema.
     assert '"memory__circuit_lengths"' in llm.prompts[0]
+
+    # The table gets its own branch: Execute SQL lists the Italian circuits, Ask model
+    # knowledge builds one row per circuit, and Join sources takes it in `tables`.
+    ops = {op.properties["name"]: op for op in iter_operators(result.ap)}
+    assert set(ops) == {"Join sources", "Explain SQL", "Execute SQL", "Ask model knowledge"}
+    run, ask = str(ops["Execute SQL"].id), str(ops["Ask model knowledge"].id)
+    assert result.state[run]["inputs"] == {
+        "sql_query": "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c WHERE c.country = 'Italy'",
+        "max_rows": 200}
+    assert result.state[ask]["inputs"] == {"table": {
+        "name": "memory__circuit_lengths", "columns": ["name", "length_km"],
+        "description": "Formula 1 circuit track lengths"}}
+    assert inputs["tables"] == {}
+    edges = result.ap.edges
+    mapped = {(str(e.from_), str(e.to)): e.properties.mapping for e in edges
+              if e.properties and e.properties.mapping}
+    [(values, _)] = [(to, m) for (frm, to), m in mapped.items() if frm == run]
+    assert mapped[(values, ask)] == {"to['inputs']['values']": "from['values']"}
+    [built] = [to for (frm, to) in mapped if frm == ask]
+    assert mapped[(built, str(match_op.id))] == {
+        "to['inputs']['tables']['memory__circuit_lengths']": "from['table']"}
+    follows = {(str(e.from_), str(e.to)) for e in edges if EdgeLabel.follows in e.labels}
+    assert {(ask, run), (str(match_op.id), ask)} <= follows
+    # Execute SQL reads the dataset the query reads.
+    assert any(str(e.to) == run and EdgeLabel.input in e.labels and not (e.properties and e.properties.mapping)
+               for e in edges)
+
+
+@pytest.mark.asyncio
+async def test_without_a_source_ap_join_sources_builds_the_memory_table_itself():
+    planner = _query_planner(uncovered=["track lengths"], llm=_MemoryLLM())
+    planner.ap_catalog.catalog[:] = [ap for ap in planner.ap_catalog.catalog
+                                     if not builds_source_table(ap)]
+    result = await planner.plan("races and track length of each Italian circuit", [F1_DATASET],
+                                allow_model_knowledge=True)
+
+    assert {op.properties["name"] for op in iter_operators(result.ap)} == {"Join sources", "Explain SQL"}
+    match_op = next(op for op in iter_operators(result.ap) if op.properties["name"] == "Join sources")
+    assert "tables" not in result.state[str(match_op.id)]["inputs"]
 
 
 @pytest.mark.asyncio
@@ -759,3 +806,39 @@ async def test_an_answer_from_memory_alone_is_refused():
 def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
     reason = memory_refusal(sql)
     assert (reason is None) if refused is None else (refused in reason)
+
+
+@pytest.mark.parametrize("sql, expected", [
+    (LENGTHS_SQL, "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c WHERE c.country = 'Italy'"),
+    # Grouping and its conditions are left out: more values, never fewer.
+    ("SELECT c.name, count(*) AS n, m.length_km FROM relf1__circuits AS c "
+     "JOIN relf1__races AS r ON r.circuit_id = c.circuit_id "
+     "JOIN memory__l AS m ON m.name = c.name GROUP BY c.name, m.length_km HAVING count(*) > 3",
+     "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c "
+     "JOIN relf1__races AS r ON r.circuit_id = c.circuit_id"),
+    # A join to another dataset needs matching: left out, with its conditions.
+    ("SELECT c.name, m.length_km FROM relf1__circuits AS c "
+     "JOIN movies__countries AS k ON c.country = k.name "
+     "JOIN memory__l AS m ON c.name = m.name WHERE k.name = 'Italy' AND c.country <> ''",
+     "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c WHERE c.country <> ''"),
+    # The side's table is joined to the first one, of another dataset: its values alone.
+    ("SELECT k.name, m.length_km FROM movies__countries AS k "
+     "JOIN relf1__circuits AS c ON c.country = k.name JOIN memory__l AS m ON c.name = m.name",
+     "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c"),
+])
+def test_the_values_query_lists_the_dataset_side_of_the_memory_join(sql, expected):
+    query, column = values_query(sql, "memory__l" if "memory__l" in sql else "memory__circuit_lengths")
+    assert (query, column) == (expected, "name")
+
+
+@pytest.mark.parametrize("join", [
+    "m.x > 3",
+    # Unqualified: which table it reads is unknown.
+    "m.name = name",
+    # Values asked for under one column could not match an expression of two.
+    "concat(m.first, m.last) = concat(c.first, c.last)",
+])
+def test_a_memory_table_without_a_plain_join_has_no_values_query(join):
+    """Then Join sources builds the table itself, as before branches existed."""
+    with pytest.raises(ValueError):
+        values_query(f"SELECT c.name FROM relf1__circuits AS c JOIN memory__l AS m ON {join}", "memory__l")

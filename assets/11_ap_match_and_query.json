@@ -7,7 +7,7 @@
         "Analytical_Pattern"
       ],
       "properties": {
-        "name": "Match values → Explain SQL",
+        "name": "Join sources → Explain SQL",
         "description": "Pairs the values two datasets write differently (\"USA\" and \"United States\"), rewrites the query to join them through those pairs, and explains where each result row comes from, with the probability of its matches. Its query comes from the planner's query strategy.",
         "process": "query",
         "publishedDate": "2026-12-17"
@@ -16,11 +16,11 @@
     {
       "id": "0b300000-0000-4000-8000-000000000002",
       "labels": [
-        "Match_Values_Operator",
+        "Join_Sources_Operator",
         "Operator"
       ],
       "properties": {
-        "name": "Match values",
+        "name": "Join sources",
         "description": "Pairs each value of a column in one dataset with the rows of a table in another that it refers to, with an LLM, and rewrites the query to join through those pairs. Returns the AP graph that explains the rewritten query.",
         "step": 1,
         "inputs": [
@@ -116,7 +116,7 @@
       ],
       "properties": {
         "name": "graph_nodes",
-        "description": "The nodes of the AP graph Match values built: the run's CSV files and the rewritten query."
+        "description": "The nodes of the AP graph Join sources built: the run's CSV files and the rewritten query."
       }
     },
     {

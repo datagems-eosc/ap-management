@@ -1,5 +1,5 @@
 """What the query strategy decides about value matching: whether a query needs it, and the
-column labels it hands Match values. The matching itself (which join goes through a mapping
+column labels it hands Join sources. The matching itself (which join goes through a mapping
 table, how the query is rewritten) belongs to the operator, which reads the rows."""
 import json
 from pathlib import Path

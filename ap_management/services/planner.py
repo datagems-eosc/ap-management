@@ -41,7 +41,7 @@ from .composer.exceptions import (
     CompositionInternalError,
 )
 from .matchmaker import MAGIC_STEP_SENTINEL, Matchmaker, TaskResolution
-from .query_strategy import TABULAR, QueryStrategy
+from .query_strategy import TABULAR, QueryPlan, QueryStrategy, add_sources
 from .planner_exceptions import (
     ApFetchError,
     DatasetBindingError,
@@ -103,6 +103,8 @@ class _Resolution(NamedTuple):
     inputs: Dict[str, Any] = {}
     # The datasets the steps read, when a step reads several.
     dataset_ids: Set[str] = frozenset()
+    # The query strategy's plan, when it gives memory tables their own branches.
+    query: Optional[QueryPlan] = None
 
 
 class PlanResult(BaseModel):
@@ -174,6 +176,10 @@ class Planner:
             try:
                 ap, parts, magic_instructions = await self._compose(
                     task, resolution.steps, datasets)
+                # Input values set by the plan itself, by operator id.
+                fixed: Dict[str, Dict[str, Any]] = {}
+                if resolution.query and resolution.query.memory:
+                    ap, fixed = add_sources(ap, resolution.query)
                 chosen = ({s.dataset_id for s in resolution.steps if s.dataset_id}
                           | resolution.dataset_ids)
                 # Bound here only to see that it binds: saving the composition below
@@ -198,11 +204,14 @@ class Planner:
         in_ap = {str(n.id) for n in ap.nodes}
 
         parameters = self._suggest_parameters(
-            task, ap, datasets, magic_instructions, resolution.inputs)
+            task, ap, datasets, magic_instructions, resolution.inputs, fixed)
         state: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for p in parameters:
             state.setdefault(p.operator_id, {"inputs": {}})[
                 "inputs"][p.name] = p.suggested_value
+        # Also those no port lists: a container an upstream output is written into, a limit.
+        for operator_id, values in fixed.items():
+            state.setdefault(operator_id, {"inputs": {}})["inputs"].update(values)
 
         return PlanResult(
             ap=ap,
@@ -359,7 +368,8 @@ class Planner:
                           **({"schema_info": query.schema_info} if query.matching else {})}
                 return _Resolution(
                     [TaskResolution(role=role, analytical_pattern_id=query.ap_id)],
-                    query.reasoning, "query", inputs=inputs, dataset_ids=set(query.dataset_ids))
+                    query.reasoning, "query", inputs=inputs, dataset_ids=set(query.dataset_ids),
+                    query=query)
         if catalogue:
             return catalogue
 
@@ -435,9 +445,11 @@ class Planner:
         datasets: List[DatasetSummary],
         magic_instructions: Dict[str, str],
         known: Dict[str, Any],
+        fixed: Dict[str, Dict[str, Any]] = {},
     ) -> List[SuggestedParameter]:
         """One suggested value per operator input the AP does not already receive from
-        an upstream operator. `known` values (by input name) are taken as they are."""
+        an upstream operator. `known` values (by input name) are taken as they are, and
+        `fixed` ones (by operator id, then input name) before them."""
         logger.info(
             "Planning complete. Suggesting parameters for AP instantiation",
             ap_id=str(ap.root.id),
@@ -459,11 +471,12 @@ class Planner:
                 parameters.extend(_instruction_parameters(
                     ports, instruction, operator_id, operator_name))
             else:
+                values = {**known, **fixed.get(operator_id, {})}
                 parameters.extend(
-                    SuggestedParameter(**port.model_dump(), suggested_value=known[port.name],
+                    SuggestedParameter(**port.model_dump(), suggested_value=values[port.name],
                                        operator_id=operator_id, operator_name=operator_name)
-                    for port in ports if port.name in known)
-                ports = [port for port in ports if port.name not in known]
+                    for port in ports if port.name in values)
+                ports = [port for port in ports if port.name not in values]
                 if not ports:
                     continue
                 parameters.extend(self.value_suggester.suggest(
