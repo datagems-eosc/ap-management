@@ -825,6 +825,12 @@ def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
     ("SELECT k.name, m.length_km FROM movies__countries AS k "
      "JOIN relf1__circuits AS c ON c.country = k.name JOIN memory__l AS m ON c.name = m.name",
      "SELECT DISTINCT c.name AS name FROM relf1__circuits AS c"),
+    # As the query strategy writes it: both sides cast to text.
+    ("SELECT c.name, m.length_km FROM relf1__races AS r "
+     "JOIN relf1__circuits AS c ON r.circuit_id = c.circuit_id "
+     "JOIN memory__l AS m ON CAST(c.name AS TEXT) = CAST(m.name AS TEXT) WHERE r.year = 2021",
+     "SELECT DISTINCT CAST(c.name AS TEXT) AS name FROM relf1__races AS r "
+     "JOIN relf1__circuits AS c ON r.circuit_id = c.circuit_id WHERE r.year = 2021"),
 ])
 def test_the_values_query_lists_the_dataset_side_of_the_memory_join(sql, expected):
     query, column = values_query(sql, "memory__l" if "memory__l" in sql else "memory__circuit_lengths")

@@ -336,6 +336,9 @@ def values_query(sql: str, table: str) -> tuple[str, str]:
     for eq in own.find_all(exp.EQ):
         for a, b in ((eq.this, eq.expression), (eq.expression, eq.this)):
             sides = reads(b)
+            # The query is written with CAST(... AS TEXT) on both sides of a memory join.
+            while isinstance(a, exp.Cast):
+                a = a.this
             # The memory side must be one column: the values are asked for under its name.
             if (isinstance(a, exp.Column) and reads(a) == {table} and len(sides) == 1
                     and _dataset(next(iter(sides)) or "") not in (None, MEMORY_PREFIX)):
