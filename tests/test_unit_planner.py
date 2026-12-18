@@ -1024,3 +1024,35 @@ async def test_without_the_web_source_ap_no_web_table_is_used():
     with pytest.raises(NoApFoundError):
         await planner.plan("races and population of each Italian circuit", [F1_DATASET],
                            allow_web_search=True)
+
+
+@pytest.mark.asyncio
+async def test_rows_from_the_web_win_over_a_catalogue_plan_that_searches_the_web():
+    """A catalogue plan with a Web Search step hands snippets to a later step; a query that
+    reads a web table puts each row in the answer with its page, so it is preferred."""
+    planner = _query_planner(_step(NL_TO_SQL_AP), llm=_WebLLM())
+
+    async def searches_web(steps):
+        return True
+    planner._searches_web = searches_web
+    result = await planner.plan("races and population of each Italian circuit", [F1_DATASET],
+                                allow_web_search=True)
+    assert result.verbose_plan.strategy == "query"
+    assert "Ask the web" in {op.properties["name"] for op in iter_operators(result.ap)}
+
+
+@pytest.mark.asyncio
+async def test_a_catalogue_plan_without_web_search_is_kept_when_the_web_is_allowed():
+    planner = _query_planner(_step(NL_TO_SQL_AP), llm=_WebLLM())
+    result = await planner.plan("races and population of each Italian circuit", [F1_DATASET],
+                                allow_web_search=True)
+    assert result.verbose_plan.strategy == "catalogue"
+
+
+def test_the_values_query_carries_the_querys_own_columns_of_that_table_as_context():
+    """Values that are ids come with what the query shows of them: a source step searches
+    for the title, not for "Q152456"."""
+    sql = ("SELECT m.title AS title FROM wikidata_movies__movies AS m JOIN web__awards AS a "
+           "ON a.movie = m.movie_id WHERE a.won = TRUE")
+    assert values_query(sql, "web__awards") == (
+        "SELECT DISTINCT m.movie_id AS movie, m.title AS title FROM wikidata_movies__movies AS m", "movie")

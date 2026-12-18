@@ -425,10 +425,17 @@ def values_query(sql: str, table: str) -> tuple[str, str]:
     dataset = _dataset(next(iter(reads(side))))
     same = lambda node: all(_dataset(t or "") == dataset for t in reads(node))
     column = mine.name
-    if (ranked := _ranked_values(tree, own, side, dataset, column)) is not None:
+    # The query's own output columns of the side's table tell what each value is: a movie's
+    # title next to its id, so that a source step searches for "Munich", not "Q152456".
+    keys = {c.sql() for c in side.find_all(exp.Column)}
+    context = [e for e in tree.expressions
+               if not e.find(exp.AggFunc) and e.find(exp.Column) and reads(e) == reads(side)
+               and {c.sql() for c in e.find_all(exp.Column)} != keys and e.alias_or_name != column]
+    if (ranked := _ranked_values(tree, own, side, dataset, column, context)) is not None:
         return ranked, column
     first = tree.args["from_"].this
-    query = exp.select(exp.alias_(side.copy(), column)).distinct()
+    query = exp.select(exp.alias_(side.copy(), column),
+                       *(exp.alias_(e.unalias().copy(), e.alias_or_name) for e in context)).distinct()
     if _dataset(first.name.lower()) == dataset:
         query = query.from_(first.copy())
         for join in joins:
@@ -448,7 +455,7 @@ def values_query(sql: str, table: str) -> tuple[str, str]:
 
 
 def _ranked_values(tree: exp.Select, own: exp.Join, side: exp.Expression, dataset: str,
-                   column: str) -> Optional[str]:
+                   column: str, context: List[exp.Expression]) -> Optional[str]:
     """For a query that keeps some groups only (LIMIT, HAVING): the query itself without the
     table `own` joins, listing the side's values of the rows it keeps (the circuit with the most
     races, not all 77). None when that table does more than add output columns (a condition,
@@ -478,7 +485,8 @@ def _ranked_values(tree: exp.Select, own: exp.Join, side: exp.Expression, datase
         group.set("expressions", kept)
     inner.set("expressions", [e for e in inner.expressions if not uses(e)]
               + [exp.alias_(side.copy(), "__key")])
-    return (exp.select(exp.alias_(exp.column("__key", table="q"), column)).distinct()
+    return (exp.select(exp.alias_(exp.column("__key", table="q"), column),
+                       *(exp.column(e.alias_or_name, table="q") for e in context)).distinct()
             .from_(inner.subquery("q")).sql(dialect="duckdb"))
 
 

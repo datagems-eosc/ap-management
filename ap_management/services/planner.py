@@ -41,6 +41,7 @@ from .composer.exceptions import (
     CompositionInternalError,
 )
 from .matchmaker import MAGIC_STEP_SENTINEL, Matchmaker, TaskResolution
+from .matchmaker.matchmaker import uses_web_search
 from .query_strategy import TABULAR, QueryPlan, QueryStrategy, add_sources
 from .planner_exceptions import (
     ApFetchError,
@@ -348,7 +349,12 @@ class Planner:
             catalogue = _Resolution(ap_list.steps, ap_list.reasoning, "catalogue")
         read = {s.dataset_id for s in ap_list.steps if s.dataset_id}
         tabular = [d for d in datasets if not set(TABULAR).isdisjoint(d.kinds)]
-        if catalogue and (not self.query_strategy or len(tabular) < 2 or len(read) > 1):
+        # A catalogue plan that searches the web hands snippets to a later step; the query
+        # strategy can read rows off the web into the query instead, each citing its page.
+        # It is asked first then, and wins when its query reads a web table.
+        searches_web = bool(catalogue and allow_web_search and self.query_strategy
+                            and await self._searches_web(ap_list.steps))
+        if catalogue and not searches_web and (not self.query_strategy or len(tabular) < 2 or len(read) > 1):
             return catalogue
 
         # A catalogued AP that covers part of a task on one dataset leaves the rest (explain
@@ -361,7 +367,8 @@ class Planner:
             query = await self.query_strategy.plan(
                 task, dataset_graphs, allow_model_knowledge=allow_model_knowledge,
                 allow_web_search=allow_web_search)
-            if query and (not catalogue or len(query.dataset_ids) > max(len(read), 1)):
+            reads_web = bool(query) and any(t.startswith("web__") for t in query.memory)
+            if query and (not catalogue or reads_web or len(query.dataset_ids) > max(len(read), 1)):
                 logger.info("Query strategy resolved the task", sql=query.sql)
                 role = ("Match the values the datasets share, then run one SQL query over them"
                         if query.matching else "Run one SQL query over the datasets")
@@ -386,6 +393,16 @@ class Planner:
             raise NoApFoundError(
                 f"{ap_list.reasoning} (not covered: {'; '.join(ap_list.uncovered)})")
         raise NoApFoundError(ap_list.reasoning)
+
+    async def _searches_web(self, steps: List[TaskResolution]) -> bool:
+        """Whether a step's catalogued AP searches the web."""
+        for step in steps:
+            try:
+                if uses_web_search(await self.ap_catalog.get(step.analytical_pattern_id)):
+                    return True
+            except Exception:  # an AP that cannot be read is not one that searches
+                continue
+        return False
 
     async def _match(self, task: str, datasets: List[DatasetSummary], magic: bool,
                      allow_web_search: bool):
