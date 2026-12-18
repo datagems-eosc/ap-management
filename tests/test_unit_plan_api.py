@@ -13,7 +13,8 @@ AP = AnalyticalPattern.model_validate(json.loads(
 
 
 class _StubPlanner:
-    async def plan(self, task, dataset_ids=None, *, allow_magic_operator=False, allow_web_search=False):
+    async def plan(self, task, dataset_ids=None, *, allow_magic_operator=False, allow_web_search=False,
+                   allow_model_knowledge=False):
         return PlanResult(
             ap=AP,
             state={"op": {"inputs": {"nl": task}}},

@@ -51,6 +51,15 @@ class PlanPayload(BaseModel):
             "Off by default."
         ),
     )
+    allow_model_knowledge: bool = Field(
+        default=False,
+        description=(
+            "Allow facts no selected dataset holds to come from the LLM's memory, as a "
+            "table joined to the datasets' rows (one row per entity they have), each row "
+            "with the model's own confidence as its probability. Never for a column a "
+            "dataset has, never an answer from memory alone. Off by default."
+        ),
+    )
     verbose: bool = Field(
         default=False,
         description=(
@@ -72,6 +81,7 @@ async def plan_ap(
             body.dataset_ids,
             allow_magic_operator=body.allow_magic_operator,
             allow_web_search=body.allow_web_search,
+            allow_model_knowledge=body.allow_model_knowledge,
         )
         return JSONResponse(content=result.model_dump(
             mode="json", by_alias=True,

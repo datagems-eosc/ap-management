@@ -16,8 +16,16 @@ it (`joins_two_datasets`) and passes moma's column labels (`schema_info`). Witho
 in the catalogue, the join stays exact.
 
 The planner only reads metadata: names, types and the profiler's samples, never the data.
+
+With `allow_model_knowledge`, a question that needs facts no dataset holds (the length of
+each circuit) gets them from the model's memory: the planner declares each missing table
+(``memory__<name>``, its columns) in the schema the query is written over, and Match values
+fills it at run time with Alessandra's `llm-internal` pipeline, each row with its rating as
+its probability. The rules: the query reads at least one dataset table first, and each
+memory table is joined to a dataset table, so that no answer row comes from memory alone.
 """
 import asyncio
+import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -26,6 +34,7 @@ import structlog
 from gateway_provenance.planning.nl_to_sql import resolve_query
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
+from pydantic import BaseModel
 from sqlglot import exp
 
 from ap_management.internal.data_types import accepts
@@ -48,6 +57,44 @@ SQL_INPUT = "sql_query"
 SCHEMA_INPUT = "schema_info"
 # What the catalogue is searched with to find the query AP.
 QUERY_AP_SEARCH = "Run a SQL query over tabular datasets"
+# The tables filled from the model's memory: their prefix, and their mark in `schema_info`
+# (Match values reads it).
+MEMORY_PREFIX = "memory"
+MEMORY = "model memory"
+
+MEMORY_PROMPT = """The question below is asked about the datasets of the schema. List the facts
+it needs that no table or column of the schema holds, as tables to fill from general
+knowledge, one row per entity the datasets already have.
+
+Each table has a name (snake_case), a description (what one row is, with the subject
+domain), and columns: first the column holding the entity's name, the same kind of value as
+a column of a dataset table, to join on; then one column per missing fact.
+
+- Never a fact a dataset column already holds: the datasets always win.
+- Return no table when the schema answers the question, or when the question is not about the
+  entities of the datasets (then the datasets cannot ground it).
+- No column named id or ending in _id.
+
+Schema:
+{schema}
+
+Question:
+{question}"""
+
+
+class MemoryColumn(BaseModel):
+    name: str
+    description: str
+
+
+class MemoryTable(BaseModel):
+    name: str
+    description: str
+    columns: List[MemoryColumn]
+
+
+class MemoryTables(BaseModel):
+    tables: List[MemoryTable] = []
 
 
 @dataclass
@@ -68,9 +115,12 @@ class QueryStrategy:
         self.llm = llm
         self.catalog = catalog
 
-    async def plan(self, task: str, datasets: List[Dataset]) -> Optional[QueryPlan]:
+    async def plan(self, task: str, datasets: List[Dataset], *,
+                   allow_model_knowledge: bool = False) -> Optional[QueryPlan]:
         """The query answering the task and the AP to run it in, or None when the
-        datasets have no tables, the catalogue has no such AP, or no query answers it."""
+        datasets have no tables, the catalogue has no such AP, or no query answers it.
+        With `allow_model_knowledge`, the query may read tables filled from the model's
+        memory (see the module's docstring)."""
         schema, owners = merged_schema(datasets)
         if not schema:
             return None
@@ -78,10 +128,16 @@ class QueryStrategy:
         if plain is None and matching is None:
             logger.info("Query strategy skipped: no AP runs a SQL query over several datasets")
             return None
+        # Memory tables are filled by Match values: without it, none.
+        if allow_model_knowledge and matching:
+            schema = {**schema, **await self._memory_tables(task, schema)}
         try:
             sql = (await asyncio.to_thread(resolve_query, task, schema, self.llm.text))["sql"]
         except ValueError as e:
             logger.info("Query strategy found no query", reason=str(e))
+            return None
+        if refusal := memory_refusal(sql):
+            logger.info("Query strategy refused a query on model memory", reason=refusal, sql=sql)
             return None
         matched = bool(matching) and joins_two_datasets(sql, schema)
         if matched:
@@ -94,12 +150,41 @@ class QueryStrategy:
         used = {t.name for t in sqlglot.parse_one(sql, read="postgres").find_all(exp.Table)}
         dataset_ids = list(dict.fromkeys(owners[t] for t in used if t in owners))
         names = {t: schema[t]["dataset"] for t in used if t in schema}
+        from_memory = sorted(t for t in used if _dataset(t) == MEMORY_PREFIX and t in schema)
         return QueryPlan(
             ap_id=str(ap.root.id), sql=sql, dataset_ids=dataset_ids, matching=matched,
             schema_info=schema_info(sql, schema) if matched else {},
             reasoning="No catalogued pattern answers the question; one SQL query over "
-                      + ", ".join(sorted(set(names.values())))
+                      + ", ".join(sorted(set(names.values()) - {MEMORY}))
+                      + (", with " + ", ".join(schema[t]["description"] for t in from_memory)
+                         + " from the model's memory," if from_memory else "")
                       + (" does, its values matched first." if matched else " does."))
+
+    async def _memory_tables(self, task: str, schema: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """The tables the question needs that no dataset has, in the schema's shape, named
+        ``memory__<name>`` and marked as from the model's memory. None when the model fails:
+        the query is then written over the datasets alone."""
+        shown = {name: {k: v for k, v in info.items() if k in ("dataset", "columns", "descriptions")}
+                 for name, info in schema.items()}
+        prompt = MEMORY_PROMPT.format(schema=json.dumps(shown, ensure_ascii=False),
+                                      question=json.dumps(task, ensure_ascii=False))
+        try:
+            answer = await asyncio.to_thread(
+                self.llm.completion, [{"role": "user", "content": prompt}], MemoryTables)
+        except Exception as e:
+            logger.warning("Model-memory tables not declared", error=str(e))
+            return {}
+        tables = {}
+        for table in answer.tables:
+            name = f"{MEMORY_PREFIX}__{table_name(table.name)}"
+            columns = [c for c in table.columns if c.name.isidentifier()]
+            if not name.isidentifier() or len(columns) < 2:
+                continue
+            tables[name] = {"dataset": MEMORY, "source": MEMORY, "description": table.description,
+                            "columns": [c.name for c in columns],
+                            "descriptions": {c.name: c.description for c in columns}}
+        logger.info("Model-memory tables declared", tables=sorted(tables))
+        return tables
 
     async def _query_aps(self) -> tuple[Optional[AnalyticalPattern], Optional[AnalyticalPattern]]:
         """The catalogued APs running a query: one operator taking a `sql_query` and several
@@ -164,8 +249,33 @@ def schema_info(sql: str, schema: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[s
     except sqlglot.errors.ParseError:
         return {}
     return {name: {k: v for k, v in schema[name].items()
-                   if k in ("columns", "semantic_types", "descriptions") and v}
+                   if k in ("columns", "semantic_types", "descriptions", "source", "description") and v}
             for name in sorted(tables & set(schema))}
+
+
+def memory_refusal(sql: str) -> Optional[str]:
+    """Why a query must not run, as far as model memory goes, or None: it reads a dataset
+    table first, and joins every memory table to a dataset table (Match values checks the
+    join again), so that every answer row comes from a dataset row."""
+    tree = sqlglot.parse_one(sql, read="postgres")
+    memory = {t.alias_or_name for t in tree.find_all(exp.Table) if _dataset(t.name) == MEMORY_PREFIX}
+    if not memory:
+        return None
+    first = tree.args.get("from_")
+    if first is None or first.this.alias_or_name in memory:
+        return "the query reads a table from model memory first"
+    for join in tree.args.get("joins") or []:
+        if join.this.alias_or_name not in memory:
+            continue
+        if join.side in ("RIGHT", "FULL"):
+            return "a table from model memory keeps rows no dataset has"
+        tied = any({c.table for c in a.find_all(exp.Column)} == {join.this.alias_or_name}
+                   and b.find(exp.Column) and not {c.table for c in b.find_all(exp.Column)} & memory
+                   for eq in join.find_all(exp.EQ)
+                   for a, b in ((eq.this, eq.expression), (eq.expression, eq.this)))
+        if not tied:
+            return "a table from model memory is not joined to a dataset table"
+    return None
 
 
 def _dataset(table: str) -> Optional[str]:

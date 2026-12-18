@@ -146,6 +146,7 @@ class Planner:
         *,
         allow_magic_operator: bool = False,
         allow_web_search: bool = False,
+        allow_model_knowledge: bool = False,
     ) -> PlanResult:
         dataset_ids = dataset_ids or []
         logger.info("Planning AP composition", task=task,
@@ -165,7 +166,7 @@ class Planner:
             try:
                 resolution = await self._resolve_steps(
                     task, datasets, dataset_graphs, allow_magic_operator, allow_web_search,
-                    skip=skip)
+                    skip=skip, allow_model_knowledge=allow_model_knowledge)
             except NoApFoundError:
                 if failure:
                     raise failure
@@ -316,7 +317,7 @@ class Planner:
     async def _resolve_steps(
         self, task: str, datasets: List[DatasetSummary], dataset_graphs: List[Dataset],
         allow_magic_operator: bool, allow_web_search: bool = False,
-        skip: Set[str] = frozenset(),
+        skip: Set[str] = frozenset(), allow_model_knowledge: bool = False,
     ) -> _Resolution:
         """The steps of the first planning pass that covers the whole task.
 
@@ -344,9 +345,12 @@ class Planner:
         # A catalogued AP that covers part of a task on one dataset leaves the rest (explain
         # the questions it returns) to a magic step; a query over that dataset would answer
         # only the data part and drop the rest without a word.
-        partial_on_one = bool(ap_list.steps and ap_list.uncovered) and len(tabular) < 2
+        # With model memory allowed, the query may fill the rest from it.
+        partial_on_one = (bool(ap_list.steps and ap_list.uncovered) and len(tabular) < 2
+                          and not allow_model_knowledge)
         if self.query_strategy and dataset_graphs and not partial_on_one and "query" not in skip:
-            query = await self.query_strategy.plan(task, dataset_graphs)
+            query = await self.query_strategy.plan(
+                task, dataset_graphs, allow_model_knowledge=allow_model_knowledge)
             if query and (not catalogue or len(query.dataset_ids) > max(len(read), 1)):
                 logger.info("Query strategy resolved the task", sql=query.sql)
                 role = ("Match the values the datasets share, then run one SQL query over them"

@@ -679,3 +679,83 @@ def test_merged_schema_names_tables_by_data_node():
     assert schema["relf1__circuits"]["semantic_types"] == {"country": "country name"}
     assert schema["relf1__circuits"]["descriptions"] == {"country": "The country in which the circuit is located."}
     assert owners == {"relf1__circuits": F1_DATASET}
+
+
+# --- model memory ---------------------------------------------------------------------
+
+from ap_management.services.query_strategy import MEMORY, MemoryColumn, MemoryTable, MemoryTables, memory_refusal
+
+LENGTHS_SQL = ("SELECT c.name, m.length_km FROM relf1__circuits AS c "
+               "JOIN memory__circuit_lengths AS m ON c.name = m.name WHERE c.country = 'Italy'")
+
+
+class _MemoryLLM(_StubLLM):
+    """Declares a table of circuit lengths when asked which facts the schema lacks."""
+
+    def __init__(self, sql=LENGTHS_SQL):
+        super().__init__(sql)
+        self.declared = 0
+
+    def completion(self, messages, response_format, **kwargs):
+        if response_format is MemoryTables:
+            self.declared += 1
+            return MemoryTables(tables=[MemoryTable(
+                name="circuit_lengths", description="Formula 1 circuit track lengths",
+                columns=[MemoryColumn(name="name", description="circuit name"),
+                         MemoryColumn(name="length_km", description="track length in km")])])
+        return super().completion(messages, response_format, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_fact_no_dataset_holds_comes_from_model_memory_when_allowed():
+    llm = _MemoryLLM()
+    planner = _query_planner(uncovered=["track lengths"], llm=llm)
+    result = await planner.plan("races and track length of each Italian circuit", [F1_DATASET],
+                                allow_model_knowledge=True)
+
+    assert result.verbose_plan.strategy == "query"
+    assert str(result.ap.root.id) == MATCH_AND_QUERY_AP
+    match_op = next(iter_operators(result.ap))
+    inputs = result.state[str(match_op.id)]["inputs"]
+    assert "memory__circuit_lengths" in inputs["sql_query"]
+    # Match values fills the table: its mark and its columns travel in schema_info.
+    memory = inputs["schema_info"]["memory__circuit_lengths"]
+    assert memory["source"] == MEMORY and memory["columns"] == ["name", "length_km"]
+    assert memory["description"] == "Formula 1 circuit track lengths"
+    # Only the dataset is bound; memory is no dataset.
+    assert [d.id for d in result.verbose_plan.datasets] == [F1_DATASET]
+    assert "model's memory" in result.verbose_plan.reasoning
+    # The query writer saw the memory table in its schema.
+    assert '"memory__circuit_lengths"' in llm.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_without_the_flag_no_memory_table_is_declared():
+    llm = _MemoryLLM()
+    planner = _query_planner(uncovered=["track lengths"], llm=llm)
+    with pytest.raises(NoApFoundError):
+        await planner.plan("races and track length of each Italian circuit", [F1_DATASET])
+    assert llm.declared == 0
+
+
+@pytest.mark.asyncio
+async def test_an_answer_from_memory_alone_is_refused():
+    llm = _MemoryLLM("SELECT m.name FROM memory__circuit_lengths AS m")
+    planner = _query_planner(uncovered=["world cup winner"], llm=llm)
+    with pytest.raises(NoApFoundError):
+        await planner.plan("who won the 1998 world cup", [F1_DATASET], allow_model_knowledge=True)
+
+
+@pytest.mark.parametrize("sql, refused", [
+    (LENGTHS_SQL, None),
+    ("SELECT c.name FROM relf1__circuits AS c LEFT JOIN memory__l AS m ON c.name = m.name", None),
+    ("SELECT c.name FROM relf1__circuits AS c", None),
+    ("SELECT m.name FROM memory__l AS m JOIN relf1__circuits AS c ON c.name = m.name", "first"),
+    ("SELECT c.name FROM relf1__circuits AS c RIGHT JOIN memory__l AS m ON c.name = m.name", "keeps rows"),
+    ("SELECT c.name FROM relf1__circuits AS c JOIN memory__l AS m ON m.length > 3", "not joined"),
+    ("SELECT c.name FROM relf1__circuits AS c JOIN memory__a AS a ON c.name = a.name "
+     "JOIN memory__b AS b ON a.name = b.name", "not joined"),
+])
+def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
+    reason = memory_refusal(sql)
+    assert (reason is None) if refused is None else (refused in reason)
