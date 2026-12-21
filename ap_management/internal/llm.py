@@ -8,7 +8,8 @@ from pydantic import BaseModel
 
 # The same answer to the same prompt, so that the same question gets the same plan.
 # Measured 2026-12-21: Qwen (moma-default) then repeats itself exactly; GPT-5.6 Luna ignores
-# it (and a seed), so its answers still vary.
+# it (and a seed), so its answers still vary. litellm refuses it for a gpt-5 model before any
+# call: `drop_params` drops it there and keeps it for the others.
 TEMPERATURE = 0
 
 
@@ -34,6 +35,7 @@ class LLM:
             messages=messages,
             response_format=response_format,
             temperature=TEMPERATURE,
+            drop_params=True,
             timeout=timeout,
         )
 
@@ -47,6 +49,7 @@ class LLM:
             model=self.model,
             messages=[{"role": "user", "content": prompt}],
             temperature=TEMPERATURE,
+            drop_params=True,
             timeout=timeout,
         )
         return response.choices[0].message.content or ""
