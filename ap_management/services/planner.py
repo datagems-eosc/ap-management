@@ -352,9 +352,19 @@ class Planner:
         # A catalogue plan that searches the web hands snippets to a later step; the query
         # strategy can read rows off the web into the query instead, each citing its page.
         # It is asked first then, and wins when its query reads a web table.
-        searches_web = bool(catalogue and allow_web_search and self.query_strategy
-                            and await self._searches_web(ap_list.steps))
-        if catalogue and not searches_web and (not self.query_strategy or len(tabular) < 2 or len(read) > 1):
+        searches_web = bool(catalogue and allow_web_search and await self._searches_web(ap_list.steps))
+        # A plan that only searches the web reads none of the requested datasets: like a
+        # query on the model's memory alone, it is no answer from the data ("Who won the
+        # 1998 World Cup?" on F1 was answered from web snippets). The query may still read them.
+        if searches_web and datasets and not read:
+            catalogue = None
+        # With the model's memory or the web allowed, a catalogue plan on one dataset may
+        # miss what no column holds without saying so ("founded earliest" answered from F1
+        # alone, years missing): the query strategy is asked too, and wins when it reads
+        # such a table.
+        sources_allowed = allow_model_knowledge or allow_web_search
+        if (catalogue and not searches_web and not sources_allowed
+                and (not self.query_strategy or len(tabular) < 2 or len(read) > 1)):
             return catalogue
 
         # A catalogued AP that covers part of a task on one dataset leaves the rest (explain
@@ -367,8 +377,8 @@ class Planner:
             query = await self.query_strategy.plan(
                 task, dataset_graphs, allow_model_knowledge=allow_model_knowledge,
                 allow_web_search=allow_web_search)
-            reads_web = bool(query) and any(t.startswith("web__") for t in query.memory)
-            if query and (not catalogue or reads_web or len(query.dataset_ids) > max(len(read), 1)):
+            reads_source = bool(query) and bool(query.memory)
+            if query and (not catalogue or reads_source or len(query.dataset_ids) > max(len(read), 1)):
                 logger.info("Query strategy resolved the task", sql=query.sql)
                 role = ("Match the values the datasets share, then run one SQL query over them"
                         if query.matching else "Run one SQL query over the datasets")

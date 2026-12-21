@@ -690,6 +690,7 @@ from ap_management.services.query_strategy import (
     MemoryTable,
     MemoryTables,
     builds_source_table,
+    dataset_first,
     source_refusal,
     values_query,
 )
@@ -806,6 +807,25 @@ async def test_an_answer_from_memory_alone_is_refused():
 def test_memory_tables_are_only_joined_to_dataset_rows(sql, refused):
     reason = source_refusal(sql)
     assert (reason is None) if refused is None else (refused in reason)
+
+
+@pytest.mark.parametrize("sql, expected", [
+    # Every refusal of the 2026-12-20 benchmark: the source table first, inner-joined.
+    (("SELECT m.name FROM memory__l AS m JOIN relf1__circuits AS c ON c.name = m.name "
+      "JOIN relf1__races AS r ON r.circuit_id = c.circuit_id"),
+     ("SELECT m.name FROM relf1__circuits AS c JOIN memory__l AS m ON c.name = m.name "
+      "JOIN relf1__races AS r ON r.circuit_id = c.circuit_id")),
+    # Already dataset first, an outer join, or an ON clause naming a third table: unchanged.
+    (LENGTHS_SQL, LENGTHS_SQL),
+    ("SELECT m.name FROM memory__l AS m LEFT JOIN relf1__circuits AS c ON c.name = m.name", None),
+    (("SELECT m.name FROM memory__l AS m JOIN relf1__circuits AS c ON c.name = m.name AND x.a = 1 "
+      "JOIN other__x AS x ON x.a = c.a"), None),
+])
+def test_a_query_starting_from_a_source_table_is_turned_dataset_first(sql, expected):
+    turned = dataset_first(sql)
+    assert turned == (expected or sql)
+    if expected and expected != sql:
+        assert source_refusal(turned) is None
 
 
 @pytest.mark.parametrize("sql, expected", [
@@ -1042,10 +1062,40 @@ async def test_rows_from_the_web_win_over_a_catalogue_plan_that_searches_the_web
 
 
 @pytest.mark.asyncio
-async def test_a_catalogue_plan_without_web_search_is_kept_when_the_web_is_allowed():
+async def test_with_the_web_allowed_a_query_reading_a_web_table_beats_a_catalogue_plan():
+    """The catalogue plan answers from F1 alone and misses the populations without saying
+    so (seen live: the founding years of constructors); the query reads them off the web."""
     planner = _query_planner(_step(NL_TO_SQL_AP), llm=_WebLLM())
     result = await planner.plan("races and population of each Italian circuit", [F1_DATASET],
                                 allow_web_search=True)
+    assert result.verbose_plan.strategy == "query"
+
+
+@pytest.mark.asyncio
+async def test_with_sources_allowed_a_catalogue_plan_is_kept_when_the_query_reads_none():
+    llm = _MemoryLLM("SELECT c.name FROM relf1__circuits AS c")
+    planner = _query_planner(_step(NL_TO_SQL_AP), llm=llm)
+    result = await planner.plan("names of the Italian circuits", [F1_DATASET],
+                                allow_model_knowledge=True, allow_web_search=True)
+    assert result.verbose_plan.strategy == "catalogue"
+
+
+@pytest.mark.asyncio
+async def test_a_plan_that_only_searches_the_web_is_no_answer_from_the_datasets():
+    """Seen live: "Who won the 1998 World Cup?" on F1 was answered by Web Search alone."""
+    web_only = _query_planner(_step(NL_TO_SQL_AP), llm=_StubLLM("SELECT w.name FROM web__winners AS w"))
+
+    async def searches_web(steps):
+        return True
+    web_only._searches_web = searches_web
+    with pytest.raises(NoApFoundError):
+        await web_only.plan("who won the 1998 world cup", [F1_DATASET], allow_web_search=True)
+
+    # The same plan reading F1 first is kept.
+    on_f1 = TaskResolution(role="search", analytical_pattern_id=NL_TO_SQL_AP, dataset_id=F1_DATASET)
+    reads_f1 = _query_planner(on_f1, llm=_StubLLM("SELECT w.name FROM web__winners AS w"))
+    reads_f1._searches_web = searches_web
+    result = await reads_f1.plan("circuits, then the web", [F1_DATASET], allow_web_search=True)
     assert result.verbose_plan.strategy == "catalogue"
 
 

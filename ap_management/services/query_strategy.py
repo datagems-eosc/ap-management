@@ -172,6 +172,7 @@ class QueryStrategy:
         except ValueError as e:
             logger.info("Query strategy found no query", reason=str(e))
             return None
+        sql = dataset_first(sql)
         if refusal := source_refusal(sql):
             logger.info("Query strategy refused a query on external sources", reason=refusal, sql=sql)
             return None
@@ -527,6 +528,29 @@ def schema_info(sql: str, schema: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[s
     return {name: {k: v for k, v in schema[name].items()
                    if k in ("columns", "semantic_types", "descriptions", "source", "description") and v}
             for name in sorted(tables & set(schema))}
+
+
+def dataset_first(sql: str) -> str:
+    """The query with a dataset table first, when it starts from an external source table
+    inner-joined to one: ``FROM memory__l AS m JOIN relf1__circuits AS c ON c.name = m.name``
+    reads the same rows as ``FROM relf1__circuits AS c JOIN memory__l AS m ON ...``, which
+    `source_refusal` accepts. The model writes either, and the first was refused (every
+    refusal of the 2026-12-20 benchmark). Unchanged when the swap is not that simple: an
+    outer join, or an ON clause naming a third table."""
+    tree = sqlglot.parse_one(sql, read="postgres")
+    first, joins = tree.args.get("from_"), tree.args.get("joins") or []
+    if first is None or not joins or not isinstance(first.this, exp.Table) \
+            or _dataset(first.this.name) not in SOURCE_PREFIXES:
+        return sql
+    join, source = joins[0], first.this
+    other, on = join.this, join.args.get("on")
+    if (not isinstance(other, exp.Table) or _dataset(other.name) in SOURCE_PREFIXES
+            or join.side or join.kind not in ("", "INNER") or on is None
+            or {c.table for c in on.find_all(exp.Column)} - {source.alias_or_name, other.alias_or_name}):
+        return sql
+    first.set("this", other.copy())
+    join.set("this", source.copy())
+    return tree.sql(dialect="postgres")
 
 
 def source_refusal(sql: str) -> Optional[str]:

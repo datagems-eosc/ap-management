@@ -6,6 +6,11 @@ from agent_framework.openai import OpenAIChatCompletionClient
 from litellm import Message, completion
 from pydantic import BaseModel
 
+# The same answer to the same prompt, so that the same question gets the same plan.
+# Measured 2026-12-21: Qwen (moma-default) then repeats itself exactly; GPT-5.6 Luna ignores
+# it (and a seed), so its answers still vary.
+TEMPERATURE = 0
+
 
 class LLM:
     """
@@ -28,6 +33,7 @@ class LLM:
             model=self.model,
             messages=messages,
             response_format=response_format,
+            temperature=TEMPERATURE,
             timeout=timeout,
         )
 
@@ -40,6 +46,7 @@ class LLM:
             **({"api_key": self.api_key} if self.api_key else {}),
             model=self.model,
             messages=[{"role": "user", "content": prompt}],
+            temperature=TEMPERATURE,
             timeout=timeout,
         )
         return response.choices[0].message.content or ""
@@ -55,4 +62,5 @@ class LLM:
             name=name,
             instructions=instructions,
             tools=tools,
+            default_options={"temperature": TEMPERATURE},
         )
