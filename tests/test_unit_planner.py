@@ -1088,8 +1088,14 @@ async def test_a_plan_that_only_searches_the_web_is_no_answer_from_the_datasets(
     async def searches_web(steps):
         return True
     web_only._searches_web = searches_web
-    with pytest.raises(NoApFoundError):
+    with pytest.raises(NoApFoundError, match="None of the selected datasets holds this"):
         await web_only.plan("who won the 1998 world cup", [F1_DATASET], allow_web_search=True)
+
+    # With magic allowed, the matchmaker's second pass gives the same web search: refused too.
+    with pytest.raises(NoApFoundError, match="None of the selected datasets holds this"):
+        await web_only.plan("who won the 1998 world cup", [F1_DATASET], allow_web_search=True,
+                            allow_magic_operator=True)
+    assert web_only.matchmaker.calls[-2:] == [False, True]
 
     # The same plan reading F1 first is kept.
     on_f1 = TaskResolution(role="search", analytical_pattern_id=NL_TO_SQL_AP, dataset_id=F1_DATASET)

@@ -63,6 +63,10 @@ logger = structlog.get_logger(__name__)
 # chain of APs would get a new id, and be saved again.
 COMPOSITION_NAMESPACE = UUID("6f3c1e52-8a0d-4c7b-9e41-2b5d7a9c0e13")
 
+# Why a plan that only searches the web is refused when datasets were selected.
+WEB_ONLY_REFUSAL = ("None of the selected datasets holds this, and a web search alone is no "
+                    "answer from them. Ask without selecting datasets to search the web.")
+
 
 class DatasetRef(BaseModel):
     """A dataset the plan was built against, trimmed for the API response.
@@ -356,7 +360,8 @@ class Planner:
         # A plan that only searches the web reads none of the requested datasets: like a
         # query on the model's memory alone, it is no answer from the data ("Who won the
         # 1998 World Cup?" on F1 was answered from web snippets). The query may still read them.
-        if searches_web and datasets and not read:
+        web_only = searches_web and bool(datasets) and not read
+        if web_only:
             catalogue = None
         # With the model's memory or the web allowed, a catalogue plan on one dataset may
         # miss what no column holds without saying so ("founded earliest" answered from F1
@@ -394,7 +399,11 @@ class Planner:
         if allow_magic_operator and "catalogue_with_magic" not in skip:
             ap_list = await self._match(task, datasets, True, allow_web_search)
             if ap_list.steps and not ap_list.uncovered:
-                return _Resolution(ap_list.steps, ap_list.reasoning, "catalogue_with_magic")
+                # The same rule as above: a magic step adds no dataset to a web search.
+                if not (allow_web_search and datasets and not any(s.dataset_id for s in ap_list.steps)
+                        and await self._searches_web(ap_list.steps)):
+                    return _Resolution(ap_list.steps, ap_list.reasoning, "catalogue_with_magic")
+                web_only = True
 
         # Refused rather than answered in part: the user would not know what is missing.
         # A magic step is not a fallback for an empty answer either: it would answer
@@ -402,6 +411,9 @@ class Planner:
         if ap_list.uncovered:
             raise NoApFoundError(
                 f"{ap_list.reasoning} (not covered: {'; '.join(ap_list.uncovered)})")
+        # The matchmaker's reasoning there describes the web plan, as if it answered.
+        if web_only:
+            raise NoApFoundError(WEB_ONLY_REFUSAL)
         raise NoApFoundError(ap_list.reasoning)
 
     async def _searches_web(self, steps: List[TaskResolution]) -> bool:
